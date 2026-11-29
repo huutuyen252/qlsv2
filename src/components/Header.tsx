@@ -1,7 +1,17 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { User, UserRole, ThoiKhoaBieu, ThiLaiHocLai, SinhVien, MonHoc, DiemDanh, ThongBaoKiemTra } from '../types';
+import {
+  User,
+  UserRole,
+  ThoiKhoaBieu,
+  ThiLaiHocLai,
+  SinhVien,
+  MonHoc,
+  StudentAttendanceSummaryReport,
+  ThongBaoKiemTra,
+} from '../types';
 import { apiService } from '../services/apiService';
+import { clientSyncService, isAttendanceSyncEvent } from '../services/clientSyncService';
 import { verifyPassword } from '../utils/security';
 import { getAcademicPeriod } from '../utils/academicCalendar';
 import { useTheme } from '../context/ThemeContext';
@@ -68,7 +78,8 @@ export const Header: React.FC<HeaderProps> = ({
   const [isChangePasswordModalOpen, setIsChangePasswordModalOpen] = useState<boolean>(false);
   const [isNotificationOpen, setIsNotificationOpen] = useState<boolean>(false);
   const [avatarFailed, setAvatarFailed] = useState<boolean>(false);
-  const [attendanceList, setAttendanceList] = useState<DiemDanh[]>([]);
+  const [studentAttendanceSummary, setStudentAttendanceSummary] =
+    useState<StudentAttendanceSummaryReport | null>(null);
   const [examNotices, setExamNotices] = useState<ThongBaoKiemTra[]>([]);
   const [readNotiIds, setReadNotiIds] = useState<string[]>(() => {
     try {
@@ -90,6 +101,10 @@ export const Header: React.FC<HeaderProps> = ({
   const dropdownRef = useRef<HTMLDivElement>(null);
   const notificationRef = useRef<HTMLDivElement>(null);
   const avatarInputRef = useRef<HTMLInputElement>(null);
+  const bellSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const studentCode =
+    currentUser?.studentCode || (currentUser?.role === 'STUDENT' ? currentUser.username : '');
 
   const matchedStudent =
     currentUser?.role === 'STUDENT' && students
@@ -108,34 +123,69 @@ export const Header: React.FC<HeaderProps> = ({
 
   useEffect(() => {
     let isMounted = true;
+    const isStudentUser = currentUser?.role === 'STUDENT' && Boolean(studentCode?.trim());
+
     const fetchBellData = async () => {
       try {
-        const [resAtt, resNotice] = await Promise.all([
-          apiService.getAttendance(),
+        const [resSummary, resNotice] = await Promise.all([
+          isStudentUser
+            ? apiService.getStudentAttendanceSummary(studentCode.trim())
+            : Promise.resolve({ success: false, data: undefined }),
           apiService.getExamNotices(),
         ]);
         if (isMounted) {
-          if (resAtt?.success) setAttendanceList(resAtt.data || []);
+          if (isStudentUser) {
+            if (resSummary?.success && resSummary.data) {
+              setStudentAttendanceSummary(resSummary.data);
+            }
+          } else {
+            setStudentAttendanceSummary(null);
+          }
           if (resNotice?.success) setExamNotices(resNotice.data || []);
         }
       } catch {
         // ignore background bell fetch errors
       }
     };
-    fetchBellData();
+
+    const scheduleDebouncedFetch = () => {
+      if (bellSyncTimerRef.current) clearTimeout(bellSyncTimerRef.current);
+      bellSyncTimerRef.current = setTimeout(() => {
+        if (isMounted) void fetchBellData();
+      }, 250);
+    };
+
+    void fetchBellData();
+
     const handleUpdate = () => {
-      if (isMounted) fetchBellData();
+      if (isMounted) scheduleDebouncedFetch();
     };
     window.addEventListener('app-data-updated', handleUpdate);
     window.addEventListener('attendance-updated', handleUpdate);
     window.addEventListener('exam-notices-updated', handleUpdate);
+
+    const unsubSse = clientSyncService.subscribe((event) => {
+      if (isAttendanceSyncEvent(event) || event.type === 'entity.reconciled') {
+        scheduleDebouncedFetch();
+      }
+    });
+    const unsubReconnect = clientSyncService.onReconnect(() => {
+      scheduleDebouncedFetch();
+    });
+
     return () => {
       isMounted = false;
       window.removeEventListener('app-data-updated', handleUpdate);
       window.removeEventListener('attendance-updated', handleUpdate);
       window.removeEventListener('exam-notices-updated', handleUpdate);
+      unsubSse();
+      unsubReconnect();
+      if (bellSyncTimerRef.current) {
+        clearTimeout(bellSyncTimerRef.current);
+        bellSyncTimerRef.current = null;
+      }
     };
-  }, [currentUser]);
+  }, [currentUser, studentCode]);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -280,8 +330,6 @@ export const Header: React.FC<HeaderProps> = ({
   const currentPeriod = getAcademicPeriod();
   const currentActiveSemCode = currentPeriod.semester;
   const currentAcademicYear = currentPeriod.academicYear;
-  const studentCode =
-    currentUser?.studentCode || (currentUser?.role === 'STUDENT' ? currentUser.username : '');
 
   const notifications = React.useMemo(() => {
     const list: {
@@ -293,89 +341,41 @@ export const Header: React.FC<HeaderProps> = ({
       tag: string;
     }[] = [];
     if (currentUser?.role === 'STUDENT') {
-      const currentSemCourses = (schedule || []).filter((sch) => {
-        const schHk = sch.hocKy || 'HK1';
-        return schHk === currentActiveSemCode || schHk.includes(currentActiveSemCode);
-      });
-      const courseMap = new Map<string, { maMH: string; tenMH: string; soTinChi: number }>();
-      currentSemCourses.forEach((c) => {
-        if (c.maMH && !courseMap.has(c.maMH)) {
-          courseMap.set(c.maMH, {
-            maMH: c.maMH,
-            tenMH: c.tenMH || c.maMH,
-            soTinChi: c.soTinChi || 3,
-          });
-        }
-      });
-      if ((subjects || []).length > 0) {
-        const matchingSubs = subjects.filter(
-          (mh) =>
-            (!mh.hocKy || mh.hocKy === currentActiveSemCode) &&
-            (!mh.namHoc || mh.namHoc === currentAcademicYear)
-        );
-        const targetSubs = matchingSubs.length > 0 ? matchingSubs : subjects;
-        targetSubs.forEach((mh) => {
-          if (!courseMap.has(mh.maMH)) {
-            courseMap.set(mh.maMH, {
-              maMH: mh.maMH,
-              tenMH: mh.tenMH,
-              soTinChi: mh.soTinChi || 3,
-            });
-          }
-        });
-      }
-      const svAtt = (attendanceList || []).filter(
-        (a) => studentCode && a.maSV?.trim().toLowerCase() === studentCode.trim().toLowerCase()
-      );
-      svAtt.forEach((a) => {
-        if (a.maMH && !courseMap.has(a.maMH)) {
-          courseMap.set(a.maMH, {
-            maMH: a.maMH,
-            tenMH: a.tenMH || a.maMH,
-            soTinChi: 3,
-          });
-        }
-      });
-      if (courseMap.size === 0) {
-        (schedule || []).forEach((sch) => {
-          if (sch.maMH && !courseMap.has(sch.maMH)) {
-            courseMap.set(sch.maMH, {
-              maMH: sch.maMH,
-              tenMH: sch.tenMH || sch.maMH,
-              soTinChi: sch.soTinChi || 3,
-            });
-          }
-        });
-      }
-      courseMap.forEach((c) => {
-        const totalPeriods = c.soTinChi * 15;
-        const courseAtt = svAtt.filter((a) => a.maMH === c.maMH);
-        const missed = courseAtt.reduce((sum, curr) => sum + (curr.soTietNghi || 0), 0);
-        const pct = (missed / totalPeriods) * 100;
-        if (pct >= 20) {
+      const courseCodes = new Set<string>();
+      (schedule || []).forEach((s) => s.maMH && courseCodes.add(s.maMH));
+      (subjects || []).forEach((s) => s.maMH && courseCodes.add(s.maMH));
+
+      const summaryEnrollments = studentAttendanceSummary?.enrollments || [];
+      summaryEnrollments.forEach((enr) => {
+        if (enr.maMH) courseCodes.add(enr.maMH);
+        const pct = enr.absenceRateCurriculum;
+        const missed = enr.totalMissedPeriods;
+        const totalPeriods = enr.plannedCurriculumPeriods;
+        const periodLabel = enr.tenHocKy || `Học kỳ ${currentActiveSemCode}`;
+
+        if (!enr.isExamEligible || enr.warningLevel === 'EXAM_BARRED') {
           list.push({
-            id: `abs-danger-${c.maMH}`,
+            id: `abs-danger-${enr.courseSectionId}-${enr.maMH}`,
             type: 'DANGER',
-            title: `Cảnh báo cấm thi (vắng 20%)`,
-            content: `Môn ${c.tenMH} (${c.maMH}): Đã vắng ${missed}/${totalPeriods} tiết (${pct.toFixed(1)}%). Cấm thi môn học này, cần liên hệ Giảng viên gấp!`,
-            time: `Học kỳ ${currentActiveSemCode}`,
+            title: `Cảnh báo cấm thi (vắng ≥20%)`,
+            content: `Môn ${enr.tenMH || enr.maMH} (${enr.maMH}): Đã vắng ${missed}/${totalPeriods} tiết (${pct.toFixed(1)}%). Cấm thi môn học này, cần liên hệ Giảng viên gấp!`,
+            time: periodLabel,
             tag: 'CẤM THI',
           });
-        } else if (pct >= 10) {
+        } else if (enr.warningLevel === 'CRITICAL' || enr.warningLevel === 'WARNING') {
           list.push({
-            id: `abs-warn-${c.maMH}`,
+            id: `abs-warn-${enr.courseSectionId}-${enr.maMH}`,
             type: 'WARNING',
-            title: `Cảnh báo vắng học (>10%)`,
-            content: `Môn ${c.tenMH} (${c.maMH}): Đã vắng ${missed}/${totalPeriods} tiết (${pct.toFixed(1)}%). Dưới ngưỡng 20%, cần đi học đầy đủ.`,
-            time: `Học kỳ ${currentActiveSemCode}`,
+            title:
+              enr.warningLevel === 'CRITICAL'
+                ? 'Cảnh báo vắng học mức cao (≥15%)'
+                : 'Cảnh báo vắng học (≥10%)',
+            content: `Môn ${enr.tenMH || enr.maMH} (${enr.maMH}): Đã vắng ${missed}/${totalPeriods} tiết (${pct.toFixed(1)}%). Dưới ngưỡng cấm thi 20%, cần đi học đầy đủ.`,
+            time: periodLabel,
             tag: 'CẢNH BÁO VẮNG',
           });
         }
       });
-      const courseCodes = new Set(courseMap.keys());
-      (schedule || []).forEach((s) => s.maMH && courseCodes.add(s.maMH));
-      (subjects || []).forEach((s) => s.maMH && courseCodes.add(s.maMH));
-      svAtt.forEach((a) => a.maMH && courseCodes.add(a.maMH));
 
       (examNotices || []).forEach((n) => {
         if (!n.maMH || courseCodes.size === 0 || courseCodes.has(n.maMH)) {
@@ -435,7 +435,7 @@ export const Header: React.FC<HeaderProps> = ({
       }
     }
     return list;
-  }, [currentUser, studentCode, schedule, attendanceList, examNotices, retakes, currentActiveSemCode, currentAcademicYear, subjects]);
+  }, [currentUser, studentCode, schedule, studentAttendanceSummary, examNotices, retakes, currentActiveSemCode, subjects]);
 
   const unreadNotifications = React.useMemo(() => {
     return notifications.filter((n) => !readNotiIds.includes(n.id) && n.type !== 'INFO');

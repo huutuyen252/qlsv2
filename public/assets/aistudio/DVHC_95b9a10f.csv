@@ -1,4 +1,4 @@
-Mã;ParentID;Name;FullName;ShortName;Level
+﻿Mã;ParentID;Name;FullName;ShortName;Level
 1;;Thành phố Hà Nội;Thành phố Hà Nội;Hà Nội;1
 100004;1;Phường Ba Đình;Phường Ba Đình/Thành phố Hà Nội;Ba Đình;2
 100008;1;Phường Ngọc Hà;Phường Ngọc Hà/Thành phố Hà Nội;Ngọc Hà;2

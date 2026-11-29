@@ -1,4 +1,48 @@
-import { User, SinhVien, Diem, RenLuyen, ThoiKhoaBieu, ThiLaiHocLai, GpaSummary, HocKy, NamHoc, Lop, DiemDanh, ThongBaoKiemTra, MonHoc, NghiLe } from '../types';
+import {
+  User,
+  SinhVien,
+  Diem,
+  RenLuyen,
+  ThoiKhoaBieu,
+  ThiLaiHocLai,
+  GpaSummary,
+  HocKy,
+  NamHoc,
+  Lop,
+  DiemDanh,
+  ThongBaoKiemTra,
+  MonHoc,
+  NghiLe,
+  CourseSectionView,
+  CourseSectionFilterQuery,
+  CreateCourseSectionInput,
+  UpdateCourseSectionInput,
+  ChangeCourseSectionStatusInput,
+  CourseSectionValidationError,
+  EnrollmentView,
+  EnrollmentFilterQuery,
+  CreateEnrollmentInput,
+  BulkEnrollByClassInput,
+  UpdateEnrollmentInput,
+  ChangeEnrollmentStatusInput,
+  EnrollmentValidationError,
+  AttendanceSessionView,
+  AttendanceRecordView,
+  AttendanceSessionFilterQuery,
+  AttendanceRecordFilterQuery,
+  CreateAttendanceSessionInput,
+  UpdateAttendanceSessionInput,
+  LockAttendanceSessionInput,
+  ReopenAttendanceSessionInput,
+  CancelAttendanceSessionInput,
+  BulkMarkAttendanceInput,
+  UpdateAttendanceRecordInput,
+  AttendanceValidationError,
+  SectionAttendanceSummaryReport,
+  StudentAttendanceSummaryReport,
+  SyncTrainingPointsFromAttendanceInput,
+} from '../types';
+import { projectAttendanceRecordsToDiemDanhList } from '../utils/attendanceProjection';
 const API_BASE = '/api';
 const AUTH_TOKEN_KEY = 'app_auth_token';
 
@@ -600,78 +644,46 @@ export const apiService = {
       return { success: false, message: 'Duyệt thất bại' };
     }
   },
+  /**
+   * Canonical 3NF read adapter returning LegacyAttendanceProjection (`DiemDanh`-compatible)
+   * sourced 100% from `/api/v2/attendance/records` (Phase 3.6.3 Pure V2 Cutover).
+   */
   async getAttendance(params?: { maSV?: string; maMH?: string; lop?: string }): Promise<{ success: boolean; data: DiemDanh[] }> {
-    try {
-      const query = new URLSearchParams(params as Record<string, string>).toString();
-      const res = await authFetch(`${API_BASE}/attendance?${query}`);
-      const data = await res.json();
-      if (data.success && Array.isArray(data.data)) {
-        if (!params || Object.keys(params).length === 0) {
-          localStorage.setItem('cached_attendance_list', JSON.stringify(data.data));
-        }
-        return data;
+    const res = await this.getAttendanceRecords({
+      maSV: params?.maSV,
+      maMH: params?.maMH,
+    });
+    if (res.success && Array.isArray(res.data)) {
+      let projected = projectAttendanceRecordsToDiemDanhList(res.data);
+      if (params?.lop && params.lop.trim()) {
+        const lopLower = params.lop.trim().toLowerCase();
+        projected = projected.filter((item) => (item.lop || '').trim().toLowerCase() === lopLower);
       }
-    } catch {
-      // fallback to cached
-    }
-    const cached = localStorage.getItem('cached_attendance_list');
-    if (cached) {
-      try {
-        let list: DiemDanh[] = JSON.parse(cached);
-        if (params?.maSV) list = list.filter((a) => a.maSV?.toLowerCase() === params.maSV?.toLowerCase());
-        if (params?.maMH) list = list.filter((a) => a.maMH?.toLowerCase() === params.maMH?.toLowerCase());
-        return { success: true, data: list };
-      } catch {}
+      return { success: true, data: projected };
     }
     return { success: false, data: [] };
   },
-  async saveAttendance(data: Partial<DiemDanh>): Promise<{ success: boolean; message: string; data?: DiemDanh; trainingPoint?: any }> {
+  async deleteAttendance(id: string): Promise<{ success: boolean; code?: string; message: string }> {
+    const res = await this.deleteAttendanceRecord(id);
+    return {
+      success: res.success,
+      code: res.code,
+      message: res.message || (res.success ? 'Đã xóa bản ghi điểm danh thành công' : 'Xóa điểm danh thất bại'),
+    };
+  },
+  async syncAttendanceTrainingPoints(
+    input?: SyncTrainingPointsFromAttendanceInput
+  ): Promise<{ success: boolean; message: string; count?: number; source?: string; data?: any[] }> {
     try {
-      const res = await authFetch(`${API_BASE}/attendance`, {
+      const res = await authFetch(`${API_BASE}/v2/attendance/sync-training-points`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data),
+        body: JSON.stringify(input || {}),
       });
       const result = await res.json();
-      if (result.success && result.data) {
-        try {
-          const cached = localStorage.getItem('cached_attendance_list');
-          let list: DiemDanh[] = cached ? JSON.parse(cached) : [];
-          list = [result.data, ...list.filter((a) => a.id !== result.data.id)];
-          localStorage.setItem('cached_attendance_list', JSON.stringify(list));
-        } catch {}
+      if (result.success) {
         window.dispatchEvent(new CustomEvent('app-data-updated'));
-        window.dispatchEvent(new CustomEvent('attendance-updated'));
       }
-      return result;
-    } catch {
-      return { success: false, message: 'Không thể lưu thông tin điểm danh' };
-    }
-  },
-  async deleteAttendance(id: string): Promise<{ success: boolean; message: string }> {
-    try {
-      const res = await authFetch(`${API_BASE}/attendance/${id}`, { method: 'DELETE' });
-      const result = await res.json();
-      try {
-        const cached = localStorage.getItem('cached_attendance_list');
-        if (cached) {
-          let list: DiemDanh[] = JSON.parse(cached);
-          list = list.filter((a) => a.id !== id);
-          localStorage.setItem('cached_attendance_list', JSON.stringify(list));
-        }
-      } catch {}
-      window.dispatchEvent(new CustomEvent('app-data-updated'));
-      window.dispatchEvent(new CustomEvent('attendance-updated'));
-      return result;
-    } catch {
-      return { success: false, message: 'Xóa điểm danh thất bại' };
-    }
-  },
-  async syncAttendanceTrainingPoints(): Promise<{ success: boolean; message: string; count?: number; data?: any[] }> {
-    try {
-      const res = await authFetch(`${API_BASE}/attendance/sync-training-points`, { method: 'POST' });
-      const result = await res.json();
-      window.dispatchEvent(new CustomEvent('app-data-updated'));
       return result;
     } catch {
       return { success: false, message: 'Không thể kết nối đồng bộ điểm rèn luyện' };
@@ -1007,6 +1019,626 @@ export const apiService = {
       return await res.json();
     } catch {
       return { success: false, message: 'Lỗi khi lưu cấu hình hệ thống' };
+    }
+  },
+  // ============================================================================
+  // COURSE SECTIONS API (PHASE 3.2.2)
+  // ============================================================================
+  async getCourseSections(filter?: CourseSectionFilterQuery): Promise<{
+    success: boolean;
+    data: CourseSectionView[];
+    total: number;
+    code?: string;
+    message?: string;
+    errors?: CourseSectionValidationError[];
+  }> {
+    try {
+      const params = new URLSearchParams();
+      if (filter?.hocKyId) params.set('hocKyId', filter.hocKyId);
+      if (filter?.namHocId) params.set('namHocId', filter.namHocId);
+      if (filter?.maMH) params.set('maMH', filter.maMH);
+      if (filter?.lopId) params.set('lopId', filter.lopId);
+      if (filter?.lecturerId) params.set('lecturerId', filter.lecturerId);
+      if (filter?.sectionType) params.set('sectionType', filter.sectionType);
+      if (filter?.status) params.set('status', filter.status);
+      if (filter?.search) params.set('search', filter.search);
+      const qs = params.toString();
+      const res = await authFetch(`${API_BASE}/course-sections${qs ? `?${qs}` : ''}`);
+      return await res.json();
+    } catch {
+      return { success: false, data: [], total: 0, message: 'Không thể kết nối máy chủ tải lớp học phần.' };
+    }
+  },
+  async getCourseSectionById(id: string): Promise<{
+    success: boolean;
+    data?: CourseSectionView;
+    code?: string;
+    message?: string;
+  }> {
+    try {
+      const res = await authFetch(`${API_BASE}/course-sections/${encodeURIComponent(id)}`);
+      return await res.json();
+    } catch {
+      return { success: false, message: 'Không thể tải thông tin lớp học phần.' };
+    }
+  },
+  async createCourseSection(input: CreateCourseSectionInput): Promise<{
+    success: boolean;
+    data?: CourseSectionView;
+    code?: string;
+    message?: string;
+    errors?: CourseSectionValidationError[];
+  }> {
+    try {
+      const res = await authFetch(`${API_BASE}/course-sections`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      });
+      return await res.json();
+    } catch {
+      return { success: false, message: 'Không thể kết nối máy chủ khi tạo lớp học phần.' };
+    }
+  },
+  async updateCourseSection(
+    id: string,
+    input: UpdateCourseSectionInput
+  ): Promise<{
+    success: boolean;
+    data?: CourseSectionView;
+    code?: string;
+    message?: string;
+    errors?: CourseSectionValidationError[];
+  }> {
+    try {
+      const res = await authFetch(`${API_BASE}/course-sections/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      });
+      return await res.json();
+    } catch {
+      return { success: false, message: 'Không thể kết nối máy chủ khi cập nhật lớp học phần.' };
+    }
+  },
+  async changeCourseSectionStatus(
+    id: string,
+    input: ChangeCourseSectionStatusInput
+  ): Promise<{
+    success: boolean;
+    data?: CourseSectionView;
+    code?: string;
+    message?: string;
+    errors?: CourseSectionValidationError[];
+  }> {
+    try {
+      const res = await authFetch(`${API_BASE}/course-sections/${encodeURIComponent(id)}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      });
+      return await res.json();
+    } catch {
+      return { success: false, message: 'Không thể kết nối máy chủ khi chuyển trạng thái lớp học phần.' };
+    }
+  },
+  async deleteCourseSection(id: string): Promise<{
+    success: boolean;
+    data?: { id: string };
+    code?: string;
+    message?: string;
+    errors?: CourseSectionValidationError[];
+  }> {
+    try {
+      const res = await authFetch(`${API_BASE}/course-sections/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      return await res.json();
+    } catch {
+      return { success: false, message: 'Không thể kết nối máy chủ khi xóa lớp học phần.' };
+    }
+  },
+
+  // ==========================================================================
+  // ENROLLMENTS (Phase 3.3 - 3NF REST API Client)
+  // ==========================================================================
+  async getEnrollments(filter?: EnrollmentFilterQuery): Promise<{
+    success: boolean;
+    data?: EnrollmentView[];
+    total?: number;
+    code?: string;
+    message?: string;
+    errors?: EnrollmentValidationError[];
+  }> {
+    try {
+      const params = new URLSearchParams();
+      if (filter?.courseSectionId) params.append('courseSectionId', filter.courseSectionId);
+      if (filter?.maSV) params.append('maSV', filter.maSV);
+      if (filter?.maMH) params.append('maMH', filter.maMH);
+      if (filter?.hocKyId) params.append('hocKyId', filter.hocKyId);
+      if (filter?.namHocId) params.append('namHocId', filter.namHocId);
+      if (filter?.lopId) params.append('lopId', filter.lopId);
+      if (filter?.lecturerId) params.append('lecturerId', filter.lecturerId);
+      if (filter?.enrollmentStatus) params.append('enrollmentStatus', filter.enrollmentStatus);
+      if (filter?.registrationType) params.append('registrationType', filter.registrationType);
+      if (filter?.registrationSource) params.append('registrationSource', filter.registrationSource);
+      if (filter?.search) params.append('search', filter.search);
+      const qs = params.toString();
+      const res = await authFetch(`${API_BASE}/enrollments${qs ? `?${qs}` : ''}`);
+      return await res.json();
+    } catch {
+      return { success: false, message: 'Không thể kết nối máy chủ khi tải danh sách ghi danh.' };
+    }
+  },
+  async getEnrollmentById(id: string): Promise<{
+    success: boolean;
+    data?: EnrollmentView;
+    code?: string;
+    message?: string;
+    errors?: EnrollmentValidationError[];
+  }> {
+    try {
+      const res = await authFetch(`${API_BASE}/enrollments/${encodeURIComponent(id)}`);
+      return await res.json();
+    } catch {
+      return { success: false, message: 'Không thể kết nối máy chủ khi tải chi tiết ghi danh.' };
+    }
+  },
+  async createEnrollment(input: CreateEnrollmentInput): Promise<{
+    success: boolean;
+    data?: EnrollmentView;
+    code?: string;
+    message?: string;
+    errors?: EnrollmentValidationError[];
+  }> {
+    try {
+      const res = await authFetch(`${API_BASE}/enrollments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      });
+      return await res.json();
+    } catch {
+      return { success: false, message: 'Không thể kết nối máy chủ khi tạo bản ghi ghi danh.' };
+    }
+  },
+  async bulkEnrollByClass(input: BulkEnrollByClassInput): Promise<{
+    success: boolean;
+    data?: EnrollmentView[];
+    total?: number;
+    code?: string;
+    message?: string;
+    errors?: EnrollmentValidationError[];
+  }> {
+    try {
+      const res = await authFetch(`${API_BASE}/enrollments/bulk`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      });
+      return await res.json();
+    } catch {
+      return { success: false, message: 'Không thể kết nối máy chủ khi ghi danh hàng loạt.' };
+    }
+  },
+  async updateEnrollment(
+    id: string,
+    input: UpdateEnrollmentInput
+  ): Promise<{
+    success: boolean;
+    data?: EnrollmentView;
+    code?: string;
+    message?: string;
+    errors?: EnrollmentValidationError[];
+  }> {
+    try {
+      const res = await authFetch(`${API_BASE}/enrollments/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      });
+      return await res.json();
+    } catch {
+      return { success: false, message: 'Không thể kết nối máy chủ khi cập nhật ghi danh.' };
+    }
+  },
+  async changeEnrollmentStatus(
+    id: string,
+    input: ChangeEnrollmentStatusInput
+  ): Promise<{
+    success: boolean;
+    data?: EnrollmentView;
+    code?: string;
+    message?: string;
+    errors?: EnrollmentValidationError[];
+  }> {
+    try {
+      const res = await authFetch(`${API_BASE}/enrollments/${encodeURIComponent(id)}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      });
+      return await res.json();
+    } catch {
+      return {
+        success: false,
+        message: 'Không thể kết nối máy chủ khi chuyển trạng thái ghi danh.',
+      };
+    }
+  },
+  async deleteEnrollment(id: string): Promise<{
+    success: boolean;
+    data?: { id: string };
+    code?: string;
+    message?: string;
+    errors?: EnrollmentValidationError[];
+  }> {
+    try {
+      const res = await authFetch(`${API_BASE}/enrollments/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      return await res.json();
+    } catch {
+      return { success: false, message: 'Không thể kết nối máy chủ khi xóa bản ghi ghi danh.' };
+    }
+  },
+
+  // ============================================================================
+  // ATTENDANCE 3NF CANONICAL APIs (/api/v2/attendance/* & /api/students/:maSV/attendance-summary)
+  // ============================================================================
+  async getAttendanceSessions(filter?: AttendanceSessionFilterQuery): Promise<{
+    success: boolean;
+    data: AttendanceSessionView[];
+    total?: number;
+    code?: string;
+    message?: string;
+  }> {
+    try {
+      const params = new URLSearchParams();
+      if (filter?.courseSectionId) params.set('courseSectionId', filter.courseSectionId);
+      if (filter?.maMH) params.set('maMH', filter.maMH);
+      if (filter?.hocKyId) params.set('hocKyId', filter.hocKyId);
+      if (filter?.namHocId) params.set('namHocId', filter.namHocId);
+      if (filter?.lecturerId) params.set('lecturerId', filter.lecturerId);
+      if (filter?.sessionStatus) params.set('sessionStatus', filter.sessionStatus);
+      if (filter?.fromDate) params.set('fromDate', filter.fromDate);
+      if (filter?.toDate) params.set('toDate', filter.toDate);
+      const qs = params.toString();
+      const res = await authFetch(`${API_BASE}/v2/attendance/sessions${qs ? `?${qs}` : ''}`);
+      return await res.json();
+    } catch {
+      return { success: false, data: [], message: 'Không thể tải danh sách buổi điểm danh.' };
+    }
+  },
+  async getAttendanceSessionById(id: string): Promise<{
+    success: boolean;
+    data?: AttendanceSessionView;
+    code?: string;
+    message?: string;
+  }> {
+    try {
+      const res = await authFetch(`${API_BASE}/v2/attendance/sessions/${encodeURIComponent(id)}`);
+      return await res.json();
+    } catch {
+      return { success: false, message: 'Không thể tải chi tiết buổi điểm danh.' };
+    }
+  },
+  async createAttendanceSession(input: CreateAttendanceSessionInput): Promise<{
+    success: boolean;
+    data?: AttendanceSessionView;
+    code?: string;
+    message?: string;
+    errors?: AttendanceValidationError[];
+  }> {
+    try {
+      const res = await authFetch(`${API_BASE}/v2/attendance/sessions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      });
+      const result = await res.json();
+      if (result.success) {
+        window.dispatchEvent(new CustomEvent('attendance-updated'));
+        window.dispatchEvent(new CustomEvent('app-data-updated'));
+      }
+      return result;
+    } catch {
+      return { success: false, message: 'Không thể tạo buổi điểm danh.' };
+    }
+  },
+  async updateAttendanceSession(
+    id: string,
+    input: UpdateAttendanceSessionInput
+  ): Promise<{
+    success: boolean;
+    data?: AttendanceSessionView;
+    code?: string;
+    message?: string;
+    errors?: AttendanceValidationError[];
+  }> {
+    try {
+      const res = await authFetch(`${API_BASE}/v2/attendance/sessions/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      });
+      const result = await res.json();
+      if (result.success) {
+        window.dispatchEvent(new CustomEvent('attendance-updated'));
+        window.dispatchEvent(new CustomEvent('app-data-updated'));
+      }
+      return result;
+    } catch {
+      return { success: false, message: 'Không thể cập nhật buổi điểm danh.' };
+    }
+  },
+  async lockAttendanceSession(
+    id: string,
+    input?: LockAttendanceSessionInput
+  ): Promise<{
+    success: boolean;
+    data?: AttendanceSessionView;
+    code?: string;
+    message?: string;
+    errors?: AttendanceValidationError[];
+  }> {
+    try {
+      const res = await authFetch(
+        `${API_BASE}/v2/attendance/sessions/${encodeURIComponent(id)}/lock`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(input || {}),
+        }
+      );
+      const result = await res.json();
+      if (result.success) {
+        window.dispatchEvent(new CustomEvent('attendance-updated'));
+        window.dispatchEvent(new CustomEvent('app-data-updated'));
+      }
+      return result;
+    } catch {
+      return { success: false, message: 'Không thể khóa buổi điểm danh.' };
+    }
+  },
+  async reopenAttendanceSession(
+    id: string,
+    input: ReopenAttendanceSessionInput
+  ): Promise<{
+    success: boolean;
+    data?: AttendanceSessionView;
+    code?: string;
+    message?: string;
+    errors?: AttendanceValidationError[];
+  }> {
+    try {
+      const res = await authFetch(
+        `${API_BASE}/v2/attendance/sessions/${encodeURIComponent(id)}/reopen`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(input),
+        }
+      );
+      const result = await res.json();
+      if (result.success) {
+        window.dispatchEvent(new CustomEvent('attendance-updated'));
+        window.dispatchEvent(new CustomEvent('app-data-updated'));
+      }
+      return result;
+    } catch {
+      return { success: false, message: 'Không thể mở khóa buổi điểm danh.' };
+    }
+  },
+  async cancelAttendanceSession(
+    id: string,
+    input: CancelAttendanceSessionInput
+  ): Promise<{
+    success: boolean;
+    data?: AttendanceSessionView;
+    code?: string;
+    message?: string;
+    errors?: AttendanceValidationError[];
+  }> {
+    try {
+      const res = await authFetch(
+        `${API_BASE}/v2/attendance/sessions/${encodeURIComponent(id)}/cancel`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(input),
+        }
+      );
+      const result = await res.json();
+      if (result.success) {
+        window.dispatchEvent(new CustomEvent('attendance-updated'));
+        window.dispatchEvent(new CustomEvent('app-data-updated'));
+      }
+      return result;
+    } catch {
+      return { success: false, message: 'Không thể hủy buổi điểm danh.' };
+    }
+  },
+  async deleteAttendanceSession(id: string): Promise<{
+    success: boolean;
+    data?: { id: string };
+    code?: string;
+    message?: string;
+    errors?: AttendanceValidationError[];
+  }> {
+    try {
+      const res = await authFetch(`${API_BASE}/v2/attendance/sessions/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      const result = await res.json();
+      if (result.success) {
+        window.dispatchEvent(new CustomEvent('attendance-updated'));
+        window.dispatchEvent(new CustomEvent('app-data-updated'));
+      }
+      return result;
+    } catch {
+      return { success: false, message: 'Không thể xóa buổi điểm danh.' };
+    }
+  },
+  async getAttendanceRecords(filter?: AttendanceRecordFilterQuery): Promise<{
+    success: boolean;
+    data: AttendanceRecordView[];
+    total?: number;
+    code?: string;
+    message?: string;
+  }> {
+    try {
+      const params = new URLSearchParams();
+      if (filter?.sessionId) params.set('sessionId', filter.sessionId);
+      if (filter?.enrollmentId) params.set('enrollmentId', filter.enrollmentId);
+      if (filter?.courseSectionId) params.set('courseSectionId', filter.courseSectionId);
+      if (filter?.maSV) params.set('maSV', filter.maSV);
+      if (filter?.maMH) params.set('maMH', filter.maMH);
+      if (filter?.hocKyId) params.set('hocKyId', filter.hocKyId);
+      if (filter?.namHocId) params.set('namHocId', filter.namHocId);
+      if (filter?.lopId) params.set('lopId', filter.lopId);
+      if (filter?.lecturerId) params.set('lecturerId', filter.lecturerId);
+      if (filter?.attendanceStatus) params.set('attendanceStatus', filter.attendanceStatus);
+      if (filter?.fromDate) params.set('fromDate', filter.fromDate);
+      if (filter?.toDate) params.set('toDate', filter.toDate);
+      if (filter?.search) params.set('search', filter.search);
+      const qs = params.toString();
+      const res = await authFetch(`${API_BASE}/v2/attendance/records${qs ? `?${qs}` : ''}`);
+      return await res.json();
+    } catch {
+      return { success: false, data: [], message: 'Không thể tải danh sách bản ghi điểm danh.' };
+    }
+  },
+  async getAttendanceRecordById(id: string): Promise<{
+    success: boolean;
+    data?: AttendanceRecordView;
+    code?: string;
+    message?: string;
+  }> {
+    try {
+      const res = await authFetch(`${API_BASE}/v2/attendance/records/${encodeURIComponent(id)}`);
+      return await res.json();
+    } catch {
+      return { success: false, message: 'Không thể tải chi tiết bản ghi điểm danh.' };
+    }
+  },
+  async bulkMarkAttendance(
+    sessionId: string,
+    input: BulkMarkAttendanceInput
+  ): Promise<{
+    success: boolean;
+    data?: {
+      session: AttendanceSessionView;
+      records: AttendanceRecordView[];
+      createdCount: number;
+      updatedCount: number;
+    };
+    code?: string;
+    message?: string;
+    errors?: AttendanceValidationError[];
+  }> {
+    try {
+      const res = await authFetch(
+        `${API_BASE}/v2/attendance/sessions/${encodeURIComponent(sessionId)}/records/bulk`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(input),
+        }
+      );
+      const result = await res.json();
+      if (result.success) {
+        window.dispatchEvent(new CustomEvent('attendance-updated'));
+        window.dispatchEvent(new CustomEvent('app-data-updated'));
+      }
+      return result;
+    } catch {
+      return { success: false, message: 'Không thể lưu điểm danh hàng loạt.' };
+    }
+  },
+  async updateAttendanceRecord(
+    id: string,
+    input: UpdateAttendanceRecordInput
+  ): Promise<{
+    success: boolean;
+    data?: AttendanceRecordView;
+    code?: string;
+    message?: string;
+    errors?: AttendanceValidationError[];
+  }> {
+    try {
+      const res = await authFetch(`${API_BASE}/v2/attendance/records/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      });
+      const result = await res.json();
+      if (result.success) {
+        window.dispatchEvent(new CustomEvent('attendance-updated'));
+        window.dispatchEvent(new CustomEvent('app-data-updated'));
+      }
+      return result;
+    } catch {
+      return { success: false, message: 'Không thể cập nhật bản ghi điểm danh.' };
+    }
+  },
+  async deleteAttendanceRecord(id: string): Promise<{
+    success: boolean;
+    data?: { id: string };
+    code?: string;
+    message?: string;
+    errors?: AttendanceValidationError[];
+  }> {
+    try {
+      const res = await authFetch(`${API_BASE}/v2/attendance/records/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      const result = await res.json();
+      if (result.success) {
+        window.dispatchEvent(new CustomEvent('attendance-updated'));
+        window.dispatchEvent(new CustomEvent('app-data-updated'));
+      }
+      return result;
+    } catch {
+      return { success: false, message: 'Không thể xóa bản ghi điểm danh.' };
+    }
+  },
+  async getSectionAttendanceSummary(courseSectionId: string): Promise<{
+    success: boolean;
+    data?: SectionAttendanceSummaryReport;
+    code?: string;
+    message?: string;
+  }> {
+    try {
+      const res = await authFetch(
+        `${API_BASE}/v2/attendance/sections/${encodeURIComponent(courseSectionId)}/summary`
+      );
+      return await res.json();
+    } catch {
+      return { success: false, message: 'Không thể tải báo cáo chuyên cần lớp học phần.' };
+    }
+  },
+  async getStudentAttendanceSummary(
+    maSV: string,
+    params?: { hocKyId?: string; namHocId?: string; courseSectionId?: string }
+  ): Promise<{
+    success: boolean;
+    data?: StudentAttendanceSummaryReport;
+    code?: string;
+    message?: string;
+  }> {
+    try {
+      const qs = new URLSearchParams();
+      if (params?.hocKyId) qs.set('hocKyId', params.hocKyId);
+      if (params?.namHocId) qs.set('namHocId', params.namHocId);
+      if (params?.courseSectionId) qs.set('courseSectionId', params.courseSectionId);
+      const queryStr = qs.toString();
+      const res = await authFetch(
+        `${API_BASE}/students/${encodeURIComponent(maSV)}/attendance-summary${queryStr ? `?${queryStr}` : ''}`
+      );
+      return await res.json();
+    } catch {
+      return { success: false, message: 'Không thể tải tổng hợp chuyên cần sinh viên.' };
     }
   },
 };

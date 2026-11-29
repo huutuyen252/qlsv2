@@ -1,4 +1,10 @@
 export * from './profile';
+export * from './courseSection';
+export * from './enrollment';
+export * from './grade';
+export * from './attendance';
+export * from './attendanceMigration';
+export * from './analytics';
 
 export type UserRole = 'ADMIN' | 'LECTURER' | 'STUDENT';
 
@@ -14,6 +20,11 @@ export interface UserPermission {
   canVerifyProfiles?: boolean;
   canExportProfiles?: boolean;
   canManageCatalogs?: boolean;
+  /** Phase 3.7.1 Additive Permission Model (Decision #1A) */
+  canViewFacultyAnalytics?: boolean;
+  canViewAcademicOfficeAnalytics?: boolean;
+  canViewExecutiveAnalytics?: boolean;
+  canExportAnalytics?: boolean;
 }
 
 export interface User {

@@ -15,10 +15,15 @@ import {
   ThongBaoKiemTra,
 } from '../types';
 import {
+  AttendanceSyncEvent,
   DataSyncEvent,
   StudentPersonalPatch,
   UserPersonalPatch,
 } from '../types/sync';
+
+export function isAttendanceSyncEvent(event: DataSyncEvent): event is AttendanceSyncEvent {
+  return event.type === 'entity.attendance.synced';
+}
 
 export type SyncEventListener = (event: DataSyncEvent) => void;
 export type ReconnectListener = () => void;

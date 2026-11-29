@@ -178,3 +178,36 @@ export const requirePortalPermission = (permissionKey: keyof UserPermission) => 
     return next();
   };
 };
+
+/**
+ * Phase 3.7.1 Additive Permission Helper: returns true if the user is ADMIN
+ * or holds at least one of the specified explicit permissions.
+ */
+export function hasAnyPortalPermission(
+  user: User | undefined | null,
+  permissionKeys: readonly (keyof UserPermission)[]
+): boolean {
+  if (!user || user.status === 'LOCKED') return false;
+  if (user.role === 'ADMIN') return true;
+  return permissionKeys.some((key) => hasPortalPermission(user, key));
+}
+
+export const requireAnyPortalPermission = (...permissionKeys: (keyof UserPermission)[]) => {
+  return async (req: PortalAuthRequest, res: Response, next: NextFunction) => {
+    const user = await resolveAuthUser(req);
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        message: 'Vui lòng đăng nhập để thực hiện thao tác này.',
+      });
+    }
+    if (!hasAnyPortalPermission(user, permissionKeys)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Tài khoản của bạn chưa được cấp quyền truy cập phân tích này.',
+      });
+    }
+    return next();
+  };
+};
+

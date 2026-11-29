@@ -1,4 +1,18 @@
-import { pgTable, text, integer, doublePrecision, boolean, jsonb, timestamp } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import {
+  pgTable,
+  text,
+  integer,
+  doublePrecision,
+  boolean,
+  jsonb,
+  timestamp,
+  unique,
+  uniqueIndex,
+  index,
+  check,
+  type AnyPgColumn,
+} from 'drizzle-orm/pg-core';
 export const users = pgTable('users', {
   id: text('id').primaryKey(),
   username: text('username').notNull().unique(),
@@ -226,6 +240,10 @@ export const migrationConflictLog = pgTable('migration_conflict_log', {
   expectedReference: text('expected_reference'),
   notes: text('notes'),
   createdAt: text('created_at'),
+  resolutionStatus: text('resolution_status').notNull().default('OPEN'),
+  resolvedBy: text('resolved_by'),
+  resolvedAt: text('resolved_at'),
+  resolutionNote: text('resolution_note'),
 });
 
 // ==================== PHASE 2: PROFILE EXPANSION TABLES ====================
@@ -463,6 +481,399 @@ export const savedFilterPresets = pgTable('saved_filter_presets', {
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 });
+
+// ==================== PHASE 3.2: COURSE SECTIONS (3NF) ====================
+
+export const courseSections = pgTable(
+  'course_sections',
+  {
+    id: text('id').primaryKey(),
+    sectionCode: text('section_code').notNull(),
+    sectionName: text('section_name'),
+    maMH: text('ma_mh')
+      .notNull()
+      .references(() => monHoc.maMH, { onUpdate: 'cascade', onDelete: 'restrict' }),
+    hocKyId: text('hoc_ky_id')
+      .notNull()
+      .references(() => hocKy.hocKyID, { onUpdate: 'cascade', onDelete: 'restrict' }),
+    lopId: text('lop_id').references(() => lop.lopID, {
+      onUpdate: 'cascade',
+      onDelete: 'set null',
+    }),
+    lecturerId: text('lecturer_id').references(() => users.id, {
+      onUpdate: 'cascade',
+      onDelete: 'restrict',
+    }),
+    sectionType: text('section_type').notNull().default('REGULAR'),
+    status: text('status').notNull().default('DRAFT'),
+    maxCapacity: integer('max_capacity').notNull().default(60),
+    minCapacity: integer('min_capacity').notNull().default(1),
+    startDate: text('start_date'),
+    endDate: text('end_date'),
+    notes: text('notes'),
+    createdBy: text('created_by').notNull(),
+    updatedBy: text('updated_by').notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    unique('uq_course_sections_hocky_code').on(table.hocKyId, table.sectionCode),
+    check(
+      'chk_course_sections_type',
+      sql`${table.sectionType} IN ('REGULAR', 'RETAKE', 'IMPROVE')`
+    ),
+    check(
+      'chk_course_sections_status',
+      sql`${table.status} IN ('DRAFT', 'OPEN', 'ACTIVE', 'COMPLETED', 'CANCELLED')`
+    ),
+    check(
+      'chk_course_sections_active_requires_lecturer',
+      sql`${table.status} <> 'ACTIVE' OR ${table.lecturerId} IS NOT NULL`
+    ),
+    check(
+      'chk_course_sections_capacity',
+      sql`${table.maxCapacity} > 0 AND ${table.minCapacity} >= 0 AND ${table.minCapacity} <= ${table.maxCapacity}`
+    ),
+    check(
+      'chk_course_sections_dates',
+      sql`${table.startDate} IS NULL OR ${table.endDate} IS NULL OR ${table.startDate} <= ${table.endDate}`
+    ),
+    index('idx_course_sections_ma_mh').on(table.maMH),
+    index('idx_course_sections_hoc_ky').on(table.hocKyId),
+    index('idx_course_sections_lop').on(table.lopId),
+    index('idx_course_sections_lecturer').on(table.lecturerId),
+    index('idx_course_sections_status').on(table.status),
+    index('idx_course_sections_type').on(table.sectionType),
+  ]
+);
+
+// ==================== PHASE 3.3: ENROLLMENTS (3NF) ====================
+
+export const enrollments = pgTable(
+  'enrollments',
+  {
+    id: text('id').primaryKey(),
+    courseSectionId: text('course_section_id')
+      .notNull()
+      .references(() => courseSections.id, { onUpdate: 'cascade', onDelete: 'restrict' }),
+    maSV: text('ma_sv')
+      .notNull()
+      .references(() => sinhVien.maSV, { onUpdate: 'cascade', onDelete: 'restrict' }),
+    enrollmentStatus: text('enrollment_status').notNull().default('PENDING'),
+    registrationType: text('registration_type').notNull().default('REGULAR'),
+    attemptNumber: integer('attempt_number').notNull().default(1),
+    previousEnrollmentId: text('previous_enrollment_id').references(
+      (): AnyPgColumn => enrollments.id,
+      { onUpdate: 'cascade', onDelete: 'set null' }
+    ),
+    registrationSource: text('registration_source').notNull().default('ADMIN_ASSIGN'),
+    registrationDate: text('registration_date').notNull(),
+    enrolledAt: text('enrolled_at'),
+    enrolledBy: text('enrolled_by').references(() => users.id, {
+      onUpdate: 'cascade',
+      onDelete: 'set null',
+    }),
+    droppedAt: text('dropped_at'),
+    droppedBy: text('dropped_by').references(() => users.id, {
+      onUpdate: 'cascade',
+      onDelete: 'set null',
+    }),
+    dropReason: text('drop_reason'),
+    completedAt: text('completed_at'),
+    notes: text('notes'),
+    createdBy: text('created_by').notNull(),
+    updatedBy: text('updated_by').notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_enrollments_active_section_student')
+      .on(table.courseSectionId, table.maSV)
+      .where(sql`${table.enrollmentStatus} NOT IN ('DROPPED', 'REJECTED')`),
+    check(
+      'chk_enrollments_status',
+      sql`${table.enrollmentStatus} IN ('PENDING', 'ENROLLED', 'REJECTED', 'DROPPED', 'COMPLETED', 'FAILED')`
+    ),
+    check(
+      'chk_enrollments_reg_type',
+      sql`${table.registrationType} IN ('REGULAR', 'RETAKE', 'IMPROVE')`
+    ),
+    check(
+      'chk_enrollments_source',
+      sql`${table.registrationSource} IN ('ADMIN_ASSIGN', 'CLASS_BULK', 'MIGRATION', 'STUDENT_SELF')`
+    ),
+    check(
+      'chk_enrollments_attempt_bounds',
+      sql`(${table.registrationType} = 'REGULAR' AND ${table.attemptNumber} = 1) OR (${table.registrationType} IN ('RETAKE', 'IMPROVE') AND ${table.attemptNumber} >= 2)`
+    ),
+    check(
+      'chk_enrollments_regular_no_prev',
+      sql`${table.registrationType} <> 'REGULAR' OR ${table.previousEnrollmentId} IS NULL`
+    ),
+    check(
+      'chk_enrollments_no_self_prev',
+      sql`${table.previousEnrollmentId} IS NULL OR ${table.previousEnrollmentId} <> ${table.id}`
+    ),
+    check(
+      'chk_enrollments_enrolled_at',
+      sql`${table.enrollmentStatus} NOT IN ('ENROLLED', 'COMPLETED', 'FAILED') OR ${table.enrolledAt} IS NOT NULL`
+    ),
+    check(
+      'chk_enrollments_dropped_at',
+      sql`${table.enrollmentStatus} NOT IN ('DROPPED', 'REJECTED') OR ${table.droppedAt} IS NOT NULL`
+    ),
+    check(
+      'chk_enrollments_completed_at',
+      sql`${table.enrollmentStatus} NOT IN ('COMPLETED', 'FAILED') OR ${table.completedAt} IS NOT NULL`
+    ),
+    index('idx_enrollments_section_status').on(table.courseSectionId, table.enrollmentStatus),
+    index('idx_enrollments_student_status').on(table.maSV, table.enrollmentStatus),
+    index('idx_enrollments_prev').on(table.previousEnrollmentId),
+    index('idx_enrollments_reg_type').on(table.registrationType),
+  ]
+);
+
+// ==================== PHASE 3.4: GRADES (3NF) ====================
+
+export const grades = pgTable(
+  'grades',
+  {
+    id: text('id').primaryKey(),
+    enrollmentId: text('enrollment_id')
+      .notNull()
+      .references(() => enrollments.id, { onUpdate: 'cascade', onDelete: 'restrict' }),
+    diemChuyenCan: doublePrecision('diem_chuyen_can'),
+    diemGiuaKy: doublePrecision('diem_giua_ky'),
+    diemCuoiKy: doublePrecision('diem_cuoi_ky'),
+    weightCC: doublePrecision('weight_cc').notNull().default(0.1),
+    weightGK: doublePrecision('weight_gk').notNull().default(0.3),
+    weightCK: doublePrecision('weight_ck').notNull().default(0.6),
+    diemTongKet10: doublePrecision('diem_tong_ket_10'),
+    diemThang4: doublePrecision('diem_thang_4'),
+    diemChu: text('diem_chu'),
+    isDatn: boolean('is_datn').notNull().default(false),
+    excludeFromGpa: boolean('exclude_from_gpa').notNull().default(false),
+    resultStatus: text('result_status').notNull().default('PENDING'),
+    gradeStatus: text('grade_status').notNull().default('DRAFT'),
+    notes: text('notes'),
+    enteredBy: text('entered_by').references(() => users.id, {
+      onUpdate: 'cascade',
+      onDelete: 'set null',
+    }),
+    submittedBy: text('submitted_by').references(() => users.id, {
+      onUpdate: 'cascade',
+      onDelete: 'set null',
+    }),
+    submittedAt: text('submitted_at'),
+    finalizedBy: text('finalized_by').references(() => users.id, {
+      onUpdate: 'cascade',
+      onDelete: 'restrict',
+    }),
+    finalizedAt: text('finalized_at'),
+    amendmentCount: integer('amendment_count').notNull().default(0),
+    lastAmendedBy: text('last_amended_by').references(() => users.id, {
+      onUpdate: 'cascade',
+      onDelete: 'set null',
+    }),
+    lastAmendedAt: text('last_amended_at'),
+    lastAmendmentReason: text('last_amendment_reason'),
+    createdBy: text('created_by').notNull(),
+    updatedBy: text('updated_by').notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    unique('uq_grades_enrollment_id').on(table.enrollmentId),
+    check(
+      'chk_grades_cc_range',
+      sql`${table.diemChuyenCan} IS NULL OR (${table.diemChuyenCan} >= 0 AND ${table.diemChuyenCan} <= 10)`
+    ),
+    check(
+      'chk_grades_gk_range',
+      sql`${table.diemGiuaKy} IS NULL OR (${table.diemGiuaKy} >= 0 AND ${table.diemGiuaKy} <= 10)`
+    ),
+    check(
+      'chk_grades_ck_range',
+      sql`${table.diemCuoiKy} IS NULL OR (${table.diemCuoiKy} >= 0 AND ${table.diemCuoiKy} <= 10)`
+    ),
+    check(
+      'chk_grades_tk10_range',
+      sql`${table.diemTongKet10} IS NULL OR (${table.diemTongKet10} >= 0 AND ${table.diemTongKet10} <= 10)`
+    ),
+    check(
+      'chk_grades_thang4_values',
+      sql`${table.diemThang4} IS NULL OR ${table.diemThang4} IN (0.0, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0)`
+    ),
+    check(
+      'chk_grades_letter_values',
+      sql`${table.diemChu} IS NULL OR ${table.diemChu} IN ('A', 'B+', 'B', 'C+', 'C', 'D+', 'D', 'F')`
+    ),
+    check(
+      'chk_grades_weights_valid',
+      sql`${table.weightCC} >= 0 AND ${table.weightCC} <= 1 AND ${table.weightGK} >= 0 AND ${table.weightGK} <= 1 AND ${table.weightCK} >= 0 AND ${table.weightCK} <= 1 AND ABS((${table.weightCC} + ${table.weightGK} + ${table.weightCK}) - 1.0) < 0.0001`
+    ),
+    check(
+      'chk_grades_status',
+      sql`${table.gradeStatus} IN ('DRAFT', 'SUBMITTED', 'FINALIZED')`
+    ),
+    check(
+      'chk_grades_result_status',
+      sql`${table.resultStatus} IN ('PENDING', 'PASSED', 'FAILED')`
+    ),
+    check(
+      'chk_grades_submitted_complete',
+      sql`${table.gradeStatus} NOT IN ('SUBMITTED', 'FINALIZED') OR (${table.diemChuyenCan} IS NOT NULL AND ${table.diemGiuaKy} IS NOT NULL AND ${table.diemCuoiKy} IS NOT NULL AND ${table.diemTongKet10} IS NOT NULL AND ${table.diemThang4} IS NOT NULL AND ${table.diemChu} IS NOT NULL AND ${table.resultStatus} IN ('PASSED', 'FAILED'))`
+    ),
+    check(
+      'chk_grades_finalized_meta',
+      sql`${table.gradeStatus} <> 'FINALIZED' OR (${table.finalizedAt} IS NOT NULL AND ${table.finalizedBy} IS NOT NULL)`
+    ),
+    check(
+      'chk_grades_amendment_meta',
+      sql`${table.amendmentCount} >= 0 AND (${table.amendmentCount} = 0 OR (${table.lastAmendedAt} IS NOT NULL AND ${table.lastAmendmentReason} IS NOT NULL))`
+    ),
+    index('idx_grades_status').on(table.gradeStatus),
+    index('idx_grades_result_status').on(table.resultStatus),
+    index('idx_grades_finalized_at').on(table.finalizedAt),
+    index('idx_grades_gpa_eligible')
+      .on(table.enrollmentId)
+      .where(sql`${table.gradeStatus} = 'FINALIZED' AND ${table.excludeFromGpa} = false`),
+  ]
+);
+
+// ==================== PHASE 3.5: ATTENDANCE (3NF) ====================
+
+export const attendanceSessions = pgTable(
+  'attendance_sessions',
+  {
+    id: text('id').primaryKey(),
+    courseSectionId: text('course_section_id')
+      .notNull()
+      .references(() => courseSections.id, { onUpdate: 'cascade', onDelete: 'restrict' }),
+    sessionDate: text('session_date').notNull(),
+    sessionNumber: integer('session_number').notNull().default(1),
+    periodsCount: integer('periods_count').notNull().default(3),
+    topic: text('topic'),
+    room: text('room'),
+    sessionStatus: text('session_status').notNull().default('OPEN'),
+    takenBy: text('taken_by').references(() => users.id, {
+      onUpdate: 'cascade',
+      onDelete: 'set null',
+    }),
+    lockedBy: text('locked_by').references(() => users.id, {
+      onUpdate: 'cascade',
+      onDelete: 'restrict',
+    }),
+    lockedAt: text('locked_at'),
+    cancelledBy: text('cancelled_by').references(() => users.id, {
+      onUpdate: 'cascade',
+      onDelete: 'set null',
+    }),
+    cancelledAt: text('cancelled_at'),
+    cancelReason: text('cancel_reason'),
+    reopenCount: integer('reopen_count').notNull().default(0),
+    lastReopenedBy: text('last_reopened_by').references(() => users.id, {
+      onUpdate: 'cascade',
+      onDelete: 'set null',
+    }),
+    lastReopenedAt: text('last_reopened_at'),
+    lastReopenReason: text('last_reopen_reason'),
+    notes: text('notes'),
+    createdBy: text('created_by').notNull(),
+    updatedBy: text('updated_by').notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    check('chk_att_sessions_date_format', sql`${table.sessionDate} ~ '^\\d{4}-\\d{2}-\\d{2}$'`),
+    check(
+      'chk_att_sessions_number_range',
+      sql`${table.sessionNumber} >= 1 AND ${table.sessionNumber} <= 10`
+    ),
+    check(
+      'chk_att_sessions_periods_range',
+      sql`${table.periodsCount} >= 1 AND ${table.periodsCount} <= 15`
+    ),
+    check(
+      'chk_att_sessions_status',
+      sql`${table.sessionStatus} IN ('OPEN', 'LOCKED', 'CANCELLED')`
+    ),
+    check(
+      'chk_att_sessions_locked_meta',
+      sql`(${table.sessionStatus} = 'LOCKED' AND ${table.lockedBy} IS NOT NULL AND ${table.lockedAt} IS NOT NULL) OR (${table.sessionStatus} <> 'LOCKED' AND ${table.lockedBy} IS NULL AND ${table.lockedAt} IS NULL)`
+    ),
+    check(
+      'chk_att_sessions_cancelled_meta',
+      sql`(${table.sessionStatus} = 'CANCELLED' AND ${table.cancelledAt} IS NOT NULL AND ${table.cancelReason} IS NOT NULL AND LENGTH(BTRIM(${table.cancelReason})) >= 3) OR (${table.sessionStatus} <> 'CANCELLED' AND ${table.cancelledAt} IS NULL AND ${table.cancelledBy} IS NULL AND ${table.cancelReason} IS NULL)`
+    ),
+    check(
+      'chk_att_sessions_reopen_meta',
+      sql`${table.reopenCount} >= 0 AND (${table.reopenCount} = 0 OR (${table.lastReopenedAt} IS NOT NULL AND ${table.lastReopenReason} IS NOT NULL AND LENGTH(BTRIM(${table.lastReopenReason})) >= 3))`
+    ),
+    uniqueIndex('uq_att_sessions_active_slot')
+      .on(table.courseSectionId, table.sessionDate, table.sessionNumber)
+      .where(sql`${table.sessionStatus} <> 'CANCELLED'`),
+    index('idx_att_sessions_section_date').on(table.courseSectionId, table.sessionDate),
+    index('idx_att_sessions_status').on(table.sessionStatus),
+    index('idx_att_sessions_date').on(table.sessionDate),
+  ]
+);
+
+export const attendanceRecords = pgTable(
+  'attendance_records',
+  {
+    id: text('id').primaryKey(),
+    sessionId: text('session_id')
+      .notNull()
+      .references(() => attendanceSessions.id, { onUpdate: 'cascade', onDelete: 'restrict' }),
+    enrollmentId: text('enrollment_id')
+      .notNull()
+      .references(() => enrollments.id, { onUpdate: 'cascade', onDelete: 'restrict' }),
+    attendanceStatus: text('attendance_status').notNull(),
+    missedPeriods: integer('missed_periods').notNull().default(0),
+    lateMinutes: integer('late_minutes').notNull().default(0),
+    excuseReason: text('excuse_reason'),
+    notes: text('notes'),
+    markedBy: text('marked_by').references(() => users.id, {
+      onUpdate: 'cascade',
+      onDelete: 'set null',
+    }),
+    markedAt: text('marked_at').notNull(),
+    createdBy: text('created_by').notNull(),
+    updatedBy: text('updated_by').notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    unique('uq_att_records_session_enrollment').on(table.sessionId, table.enrollmentId),
+    check(
+      'chk_att_records_status',
+      sql`${table.attendanceStatus} IN ('PRESENT', 'ABSENT', 'EXCUSED', 'LATE')`
+    ),
+    check(
+      'chk_att_records_missed_range',
+      sql`${table.missedPeriods} >= 0 AND ${table.missedPeriods} <= 15`
+    ),
+    check(
+      'chk_att_records_late_range',
+      sql`${table.lateMinutes} >= 0 AND ${table.lateMinutes} <= 300`
+    ),
+    check(
+      'chk_att_records_status_metrics',
+      sql`(${table.attendanceStatus} = 'PRESENT' AND ${table.missedPeriods} = 0 AND ${table.lateMinutes} = 0) OR (${table.attendanceStatus} = 'ABSENT' AND ${table.missedPeriods} >= 1 AND ${table.lateMinutes} = 0) OR (${table.attendanceStatus} = 'EXCUSED' AND ${table.missedPeriods} >= 1 AND ${table.lateMinutes} = 0) OR (${table.attendanceStatus} = 'LATE' AND ${table.lateMinutes} >= 1)`
+    ),
+    check(
+      'chk_att_records_excuse_required',
+      sql`${table.attendanceStatus} <> 'EXCUSED' OR (${table.excuseReason} IS NOT NULL AND LENGTH(BTRIM(${table.excuseReason})) >= 3)`
+    ),
+    index('idx_att_records_enrollment').on(table.enrollmentId),
+    index('idx_att_records_session_status').on(table.sessionId, table.attendanceStatus),
+    index('idx_att_records_status').on(table.attendanceStatus),
+  ]
+);
+
+
+
 
 
 
