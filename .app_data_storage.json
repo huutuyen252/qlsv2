@@ -65,50 +65,6 @@
         "canApproveRetakes": false,
         "canManageSchedule": true
       }
-    },
-    {
-      "id": "lec1_352_1795870276151",
-      "username": "lec1_1795870276151",
-      "passwordHash": "hash",
-      "fullName": "GV Một",
-      "email": "lec1_1795870276151@tdnu.edu.vn",
-      "role": "LECTURER",
-      "status": "ACTIVE",
-      "plainPassword": "gv123"
-    },
-    {
-      "id": "lec2_352_1795870276151",
-      "username": "lec2_1795870276151",
-      "passwordHash": "hash",
-      "fullName": "GV Hai",
-      "email": "lec2_1795870276151@tdnu.edu.vn",
-      "role": "LECTURER",
-      "status": "ACTIVE",
-      "plainPassword": "gv123"
-    },
-    {
-      "id": "sv1u_352_1795870276151",
-      "username": "SV352A_1795870276151",
-      "passwordHash": "hash",
-      "fullName": "Nguyễn Văn Một",
-      "email": "SV352A_1795870276151@tdnu.edu.vn",
-      "role": "STUDENT",
-      "studentCode": "SV352A_1795870276151",
-      "status": "ACTIVE",
-      "plainPassword": "123456",
-      "faculty": "CNTT"
-    },
-    {
-      "id": "sv2u_352_1795870276151",
-      "username": "SV352B_1795870276151",
-      "passwordHash": "hash",
-      "fullName": "Trần Thị Hai",
-      "email": "SV352B_1795870276151@tdnu.edu.vn",
-      "role": "STUDENT",
-      "studentCode": "SV352B_1795870276151",
-      "status": "ACTIVE",
-      "plainPassword": "123456",
-      "faculty": "CNTT"
     }
   ],
   "memorySinhVien": [
@@ -181,37 +137,9 @@
       "ngayNhapHoc": "2025-09-05",
       "trangThai": "Đang học",
       "avatar": "https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=150"
-    },
-    {
-      "maSV": "SV352A_1795870276151",
-      "hoTen": "Nguyễn Văn Một",
-      "lop": "CNTT1",
-      "khoa": "CNTT",
-      "trangThai": "Đang học"
-    },
-    {
-      "maSV": "SV352B_1795870276151",
-      "hoTen": "Trần Thị Hai",
-      "lop": "CNTT1",
-      "khoa": "CNTT",
-      "trangThai": "Đang học"
-    },
-    {
-      "maSV": "SV352C_1795870276151",
-      "hoTen": "Lê Văn Ba",
-      "lop": "CNTT2",
-      "khoa": "CNTT",
-      "trangThai": "Đang học"
     }
   ],
-  "memoryMonHoc": [
-    {
-      "maMH": "MH352_1795870276151",
-      "tenMH": "Lập trình Web 3NF",
-      "soTinChi": 3,
-      "trangThai": "ACTIVE"
-    }
-  ],
+  "memoryMonHoc": [],
   "memoryDiem": [],
   "memoryRenLuyen": [
     {
@@ -307,116 +235,13 @@
   ],
   "memoryThoiKhoaBieu": [],
   "memoryThiLaiHocLai": [],
-  "memoryNamHoc": [
-    {
-      "id": "nh_352_1795870276151",
-      "tenNamHoc": "2025-2026 1795870276151",
-      "trangThai": "ACTIVE"
-    }
-  ],
-  "memoryHocKy": [
-    {
-      "id": "hk_352_1795870276151",
-      "namHocId": "nh_352_1795870276151",
-      "tenHocKy": "HK1 1795870276151",
-      "trangThai": "ACTIVE"
-    }
-  ],
+  "memoryNamHoc": [],
+  "memoryHocKy": [],
   "memoryLop": [],
   "memoryDiemDanh": [],
   "memoryThongBaoKiemTra": [],
   "memoryNghiLe": [],
   "memoryAuditLogs": [
-    {
-      "id": "LOG-1795948834918-65",
-      "timestamp": "10:40:34 29/11/2026",
-      "user": "admin",
-      "role": "ADMIN",
-      "action": "LOGIN",
-      "target": "Hệ thống Quản trị & Đào tạo",
-      "details": "Đăng nhập thành công vào hệ thống qua trình duyệt với vai trò ADMIN (Dương Hữu Tuyến)",
-      "status": "SUCCESS",
-      "ip": "2402:800:6319:1fe6:f108:6bc9:8071:723e",
-      "createdAt": "2026-11-29T10:40:34.918Z",
-      "actorUserId": null,
-      "entityType": null,
-      "entityId": null,
-      "beforeJson": null,
-      "afterJson": null,
-      "reason": null
-    },
-    {
-      "id": "LOG-1795945714337-812",
-      "timestamp": "09:48:34 29/11/2026",
-      "user": "admin",
-      "role": "ADMIN",
-      "action": "LOGIN",
-      "target": "Hệ thống Quản trị & Đào tạo",
-      "details": "Đăng nhập thành công vào hệ thống qua trình duyệt với vai trò ADMIN (Dương Hữu Tuyến)",
-      "status": "SUCCESS",
-      "ip": "2402:800:6319:1fe6:f108:6bc9:8071:723e",
-      "createdAt": "2026-11-29T09:48:34.337Z",
-      "actorUserId": null,
-      "entityType": null,
-      "entityId": null,
-      "beforeJson": null,
-      "afterJson": null,
-      "reason": null
-    },
-    {
-      "id": "LOG-1795872516767-557",
-      "timestamp": "13:28:36 28/11/2026",
-      "user": "admin",
-      "role": "ADMIN",
-      "action": "LOGIN",
-      "target": "Hệ thống Quản trị & Đào tạo",
-      "details": "Đăng nhập thành công vào hệ thống qua trình duyệt với vai trò ADMIN (Dương Hữu Tuyến)",
-      "status": "SUCCESS",
-      "ip": "2402:800:6319:1fe6:f108:6bc9:8071:723e",
-      "createdAt": "2026-11-28T13:28:36.767Z",
-      "actorUserId": null,
-      "entityType": null,
-      "entityId": null,
-      "beforeJson": null,
-      "afterJson": null,
-      "reason": null
-    },
-    {
-      "id": "LOG-1795860293932-977",
-      "timestamp": "10:04:53 28/11/2026",
-      "user": "admin",
-      "role": "ADMIN",
-      "action": "LOGIN",
-      "target": "Hệ thống Quản trị & Đào tạo",
-      "details": "Đăng nhập thành công vào hệ thống qua trình duyệt với vai trò ADMIN (Dương Hữu Tuyến)",
-      "status": "SUCCESS",
-      "ip": "2402:800:6319:1fe6:f108:6bc9:8071:723e",
-      "createdAt": "2026-11-28T10:04:53.932Z",
-      "actorUserId": null,
-      "entityType": null,
-      "entityId": null,
-      "beforeJson": null,
-      "afterJson": null,
-      "reason": null
-    },
-    {
-      "id": "LOG-1795855477784-733",
-      "timestamp": "08:44:37 28/11/2026",
-      "user": "admin",
-      "role": "ADMIN",
-      "action": "LOGIN",
-      "target": "Hệ thống Quản trị & Đào tạo",
-      "details": "Đăng nhập thành công vào hệ thống qua trình duyệt với vai trò ADMIN (Dương Hữu Tuyến)",
-      "status": "SUCCESS",
-      "ip": "2402:800:6319:1fe6:f108:6bc9:8071:723e",
-      "createdAt": "2026-11-28T08:44:37.784Z",
-      "actorUserId": null,
-      "entityType": null,
-      "entityId": null,
-      "beforeJson": null,
-      "afterJson": null,
-      "reason": null
-    },
     {
       "id": "LOG-1795834657501-382",
       "timestamp": "02:57:37 28/11/2026",

@@ -23,7 +23,6 @@ import {
 import { eq, and, sql, ilike, or } from 'drizzle-orm';
 import { INITIAL_USERS, INITIAL_SINH_VIEN } from '../data/initialData';
 import { hashPassword, isBcryptHash, resolvePlainPassword } from '../utils/security';
-import { isLegacyAttendanceFrozen } from '../config/attendanceLegacyConfig';
 
 // Persistent storage file for uninterrupted durability
 const DATA_STORE_PATH = path.join(process.cwd(), '.app_data_storage.json');
@@ -416,17 +415,8 @@ export async function ensureDatabaseSchema() {
           "raw_value" text,
           "expected_reference" text,
           "notes" text,
-          "created_at" text,
-          "resolution_status" text NOT NULL DEFAULT 'OPEN',
-          "resolved_by" text,
-          "resolved_at" text,
-          "resolution_note" text
+          "created_at" text
         );
-
-        ALTER TABLE "migration_conflict_log" ADD COLUMN IF NOT EXISTS "resolution_status" text NOT NULL DEFAULT 'OPEN';
-        ALTER TABLE "migration_conflict_log" ADD COLUMN IF NOT EXISTS "resolved_by" text;
-        ALTER TABLE "migration_conflict_log" ADD COLUMN IF NOT EXISTS "resolved_at" text;
-        ALTER TABLE "migration_conflict_log" ADD COLUMN IF NOT EXISTS "resolution_note" text;
 
         ALTER TABLE "thoi_khoa_bieu" ADD COLUMN IF NOT EXISTS "tkb_id" text;
         ALTER TABLE "thoi_khoa_bieu" ADD COLUMN IF NOT EXISTS "lop_id" text;
@@ -2002,12 +1992,7 @@ export async function createIdMapping(entry: {
         `INSERT INTO "id_mapping" ("id", "entity_type", "source_table", "source_id", "canonical_table", "canonical_id", "mapping_reason", "migration_status", "conflict_details", "migrated_at")
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          ON CONFLICT ("entity_type", "source_table", "source_id") DO UPDATE
-         SET "canonical_table" = EXCLUDED."canonical_table",
-             "canonical_id" = EXCLUDED."canonical_id",
-             "mapping_reason" = EXCLUDED."mapping_reason",
-             "migration_status" = EXCLUDED."migration_status",
-             "conflict_details" = EXCLUDED."conflict_details",
-             "migrated_at" = EXCLUDED."migrated_at"`,
+         SET "canonical_id" = EXCLUDED."canonical_id", "migrated_at" = EXCLUDED."migrated_at"`,
         [newMapping.id, newMapping.entityType, newMapping.sourceTable, newMapping.sourceId, newMapping.canonicalTable, newMapping.canonicalId, newMapping.mappingReason, newMapping.migrationStatus, newMapping.conflictDetails, newMapping.migratedAt]
       );
     } catch (e) {
@@ -2015,57 +2000,6 @@ export async function createIdMapping(entry: {
     }
   }
   return newMapping;
-}
-
-export async function updateIdMappingStatus(
-  id: string,
-  patch: {
-    migrationStatus: string;
-    conflictDetails?: string | null;
-  }
-) {
-  const cleanId = String(id || '').trim();
-  if (!cleanId) return null;
-
-  let updatedMemory: any = null;
-  const idx = memoryIdMapping.findIndex((m) => m.id === cleanId);
-  if (idx !== -1) {
-    memoryIdMapping[idx] = {
-      ...memoryIdMapping[idx],
-      migrationStatus: patch.migrationStatus,
-      ...(patch.conflictDetails !== undefined ? { conflictDetails: patch.conflictDetails } : {}),
-    };
-    updatedMemory = memoryIdMapping[idx];
-    saveToDisk();
-  }
-
-  if (pool) {
-    try {
-      const res =
-        patch.conflictDetails !== undefined
-          ? await pool.query(
-              `UPDATE "id_mapping"
-                  SET "migration_status" = $2, "conflict_details" = $3
-                WHERE "id" = $1
-                RETURNING *`,
-              [cleanId, patch.migrationStatus, patch.conflictDetails]
-            )
-          : await pool.query(
-              `UPDATE "id_mapping"
-                  SET "migration_status" = $2
-                WHERE "id" = $1
-                RETURNING *`,
-              [cleanId, patch.migrationStatus]
-            );
-      if (res.rows.length > 0) {
-        return res.rows[0];
-      }
-    } catch (e) {
-      console.warn('[DB] Error updating id_mapping status in postgres:', e);
-    }
-  }
-
-  return updatedMemory;
 }
 
 export async function getAllMigrationConflicts() {
@@ -2089,10 +2023,9 @@ export async function logMigrationConflict(conflict: {
   rawValue?: string;
   expectedReference?: string;
   notes?: string;
-  resolutionStatus?: 'OPEN' | 'RESOLVED' | 'IGNORED';
 }) {
   const newLog = {
-    id: `conf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    id: `conf-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
     migrationBatch: conflict.migrationBatch,
     tableName: conflict.tableName,
     recordId: conflict.recordId,
@@ -2102,10 +2035,6 @@ export async function logMigrationConflict(conflict: {
     expectedReference: conflict.expectedReference || '',
     notes: conflict.notes || '',
     createdAt: new Date().toISOString(),
-    resolutionStatus: conflict.resolutionStatus || 'OPEN',
-    resolvedBy: null as string | null,
-    resolvedAt: null as string | null,
-    resolutionNote: null as string | null,
   };
 
   memoryMigrationConflictLog.push(newLog);
@@ -2114,83 +2043,15 @@ export async function logMigrationConflict(conflict: {
   if (pool) {
     try {
       await pool.query(
-        `INSERT INTO "migration_conflict_log" (
-           "id", "migration_batch", "table_name", "record_id", "column_name",
-           "conflict_type", "raw_value", "expected_reference", "notes", "created_at",
-           "resolution_status", "resolved_by", "resolved_at", "resolution_note"
-         )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-        [
-          newLog.id,
-          newLog.migrationBatch,
-          newLog.tableName,
-          newLog.recordId,
-          newLog.columnName,
-          newLog.conflictType,
-          newLog.rawValue,
-          newLog.expectedReference,
-          newLog.notes,
-          newLog.createdAt,
-          newLog.resolutionStatus,
-          newLog.resolvedBy,
-          newLog.resolvedAt,
-          newLog.resolutionNote,
-        ]
+        `INSERT INTO "migration_conflict_log" ("id", "migration_batch", "table_name", "record_id", "column_name", "conflict_type", "raw_value", "expected_reference", "notes", "created_at")
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        [newLog.id, newLog.migrationBatch, newLog.tableName, newLog.recordId, newLog.columnName, newLog.conflictType, newLog.rawValue, newLog.expectedReference, newLog.notes, newLog.createdAt]
       );
     } catch (e) {
       console.warn('[DB] Error writing conflict log to postgres:', e);
     }
   }
   return newLog;
-}
-
-export async function updateMigrationConflictResolution(
-  id: string,
-  patch: {
-    resolutionStatus: 'RESOLVED' | 'IGNORED';
-    resolvedBy: string;
-    resolvedAt: string;
-    resolutionNote: string;
-  }
-) {
-  const cleanId = String(id || '').trim();
-  if (!cleanId) return null;
-
-  let updatedMemory: any = null;
-  const idx = memoryMigrationConflictLog.findIndex((c) => c.id === cleanId);
-  if (idx !== -1) {
-    memoryMigrationConflictLog[idx] = {
-      ...memoryMigrationConflictLog[idx],
-      resolutionStatus: patch.resolutionStatus,
-      resolvedBy: patch.resolvedBy,
-      resolvedAt: patch.resolvedAt,
-      resolutionNote: patch.resolutionNote,
-    };
-    updatedMemory = memoryMigrationConflictLog[idx];
-    saveToDisk();
-  }
-
-  if (pool) {
-    try {
-      const res = await pool.query(
-        `UPDATE "migration_conflict_log"
-            SET "resolution_status" = $2,
-                "resolved_by" = $3,
-                "resolved_at" = $4,
-                "resolution_note" = $5
-          WHERE "id" = $1
-          RETURNING *`,
-        [cleanId, patch.resolutionStatus, patch.resolvedBy, patch.resolvedAt, patch.resolutionNote]
-      );
-      if (res.rows.length > 0) {
-        return res.rows[0];
-      }
-    } catch (e) {
-      console.warn('[DB] Error updating migration_conflict_log in postgres:', e);
-    }
-  }
-
-  return updatedMemory;
 }
 
 export async function executeDataBackfill(batchTag: string = 'BATCH_20261108_APPLET') {
@@ -2398,13 +2259,11 @@ export async function syncStudentAcrossTables(
         const rlRes = await db.update(renLuyen).set(rlPatch).where(ilike(renLuyen.maSV, clean)).returning({ id: renLuyen.id });
         counts.training += rlRes.length;
 
-        if (!isLegacyAttendanceFrozen()) {
-          const ddPatch: Record<string, any> = {};
-          if (hasHoTen) ddPatch.hoTenSV = patch.hoTen;
-          if (hasLop) ddPatch.lop = patch.lop;
-          const ddRes = await db.update(diemDanh).set(ddPatch).where(ilike(diemDanh.maSV, clean)).returning({ id: diemDanh.id });
-          counts.attendance += ddRes.length;
-        }
+        const ddPatch: Record<string, any> = {};
+        if (hasHoTen) ddPatch.hoTenSV = patch.hoTen;
+        if (hasLop) ddPatch.lop = patch.lop;
+        const ddRes = await db.update(diemDanh).set(ddPatch).where(ilike(diemDanh.maSV, clean)).returning({ id: diemDanh.id });
+        counts.attendance += ddRes.length;
       }
       if (hasLop || hasLopId) {
         const tkbPatch: Record<string, any> = {};
@@ -2455,22 +2314,20 @@ export async function syncStudentAcrossTables(
         }
       }
     }
-    if (!isLegacyAttendanceFrozen()) {
-      for (const dd of memoryDiemDanh) {
-        if (dd.maSV?.trim().toLowerCase() === clean) {
-          let rowChanged = false;
-          if (hasHoTen && dd.hoTenSV !== patch.hoTen) {
-            dd.hoTenSV = patch.hoTen;
-            rowChanged = true;
-          }
-          if (hasLop && dd.lop !== patch.lop) {
-            dd.lop = patch.lop;
-            rowChanged = true;
-          }
-          if (rowChanged) {
-            memChanged = true;
-            if (!db) counts.attendance++;
-          }
+    for (const dd of memoryDiemDanh) {
+      if (dd.maSV?.trim().toLowerCase() === clean) {
+        let rowChanged = false;
+        if (hasHoTen && dd.hoTenSV !== patch.hoTen) {
+          dd.hoTenSV = patch.hoTen;
+          rowChanged = true;
+        }
+        if (hasLop && dd.lop !== patch.lop) {
+          dd.lop = patch.lop;
+          rowChanged = true;
+        }
+        if (rowChanged) {
+          memChanged = true;
+          if (!db) counts.attendance++;
         }
       }
     }
@@ -2547,14 +2404,12 @@ export async function syncStaffNameAcrossTables(
         .returning({ id: thongBaoKiemTra.id });
       counts.examNotices += noticeRes.length;
 
-      if (!isLegacyAttendanceFrozen()) {
-        const ddRes = await db
-          .update(diemDanh)
-          .set({ nguoiDiemDanh: cleanNew })
-          .where(ilike(diemDanh.nguoiDiemDanh, cleanOld))
-          .returning({ id: diemDanh.id });
-        counts.attendance += ddRes.length;
-      }
+      const ddRes = await db
+        .update(diemDanh)
+        .set({ nguoiDiemDanh: cleanNew })
+        .where(ilike(diemDanh.nguoiDiemDanh, cleanOld))
+        .returning({ id: diemDanh.id });
+      counts.attendance += ddRes.length;
 
       const rlRes = await db
         .update(renLuyen)
@@ -2584,13 +2439,11 @@ export async function syncStaffNameAcrossTables(
       if (!db) counts.examNotices++;
     }
   }
-  if (!isLegacyAttendanceFrozen()) {
-    for (const dd of memoryDiemDanh) {
-      if (dd.nguoiDiemDanh?.trim().toLowerCase() === oldLower && dd.nguoiDiemDanh !== cleanNew) {
-        dd.nguoiDiemDanh = cleanNew;
-        memChanged = true;
-        if (!db) counts.attendance++;
-      }
+  for (const dd of memoryDiemDanh) {
+    if (dd.nguoiDiemDanh?.trim().toLowerCase() === oldLower && dd.nguoiDiemDanh !== cleanNew) {
+      dd.nguoiDiemDanh = cleanNew;
+      memChanged = true;
+      if (!db) counts.attendance++;
     }
   }
   for (const rl of memoryRenLuyen) {
@@ -2627,9 +2480,7 @@ export async function deleteStudentCascadeCore(maSV: string): Promise<void> {
       await db.delete(diem).where(ilike(diem.maSV, clean));
       await db.delete(renLuyen).where(ilike(renLuyen.maSV, clean));
       await db.delete(thiLaiHocLai).where(ilike(thiLaiHocLai.maSV, clean));
-      if (!isLegacyAttendanceFrozen()) {
-        await db.delete(diemDanh).where(ilike(diemDanh.maSV, clean));
-      }
+      await db.delete(diemDanh).where(ilike(diemDanh.maSV, clean));
       await db.delete(thoiKhoaBieu).where(ilike(thoiKhoaBieu.maSV, clean));
     } catch (err) {
       console.warn('[DeleteStudentCascade] Error deleting related PostgreSQL rows:', err);
@@ -2639,9 +2490,7 @@ export async function deleteStudentCascadeCore(maSV: string): Promise<void> {
   memoryDiem = memoryDiem.filter((d) => d.maSV?.trim().toLowerCase() !== clean);
   memoryRenLuyen = memoryRenLuyen.filter((r) => r.maSV?.trim().toLowerCase() !== clean);
   memoryThiLaiHocLai = memoryThiLaiHocLai.filter((t) => t.maSV?.trim().toLowerCase() !== clean);
-  if (!isLegacyAttendanceFrozen()) {
-    memoryDiemDanh = memoryDiemDanh.filter((d) => d.maSV?.trim().toLowerCase() !== clean);
-  }
+  memoryDiemDanh = memoryDiemDanh.filter((d) => d.maSV?.trim().toLowerCase() !== clean);
   memoryThoiKhoaBieu = memoryThoiKhoaBieu.filter((t) => t.maSV?.trim().toLowerCase() !== clean);
   saveToDisk();
 
@@ -2676,10 +2525,8 @@ export async function syncSubjectAcrossTables(
       const tlRes = await db.update(thiLaiHocLai).set(fullPatch).where(ilike(thiLaiHocLai.maMH, clean)).returning({ id: thiLaiHocLai.id });
       counts.retakes += tlRes.length;
       if (hasTen) {
-        if (!isLegacyAttendanceFrozen()) {
-          const ddRes = await db.update(diemDanh).set({ tenMH: patch.tenMH }).where(ilike(diemDanh.maMH, clean)).returning({ id: diemDanh.id });
-          counts.attendance += ddRes.length;
-        }
+        const ddRes = await db.update(diemDanh).set({ tenMH: patch.tenMH }).where(ilike(diemDanh.maMH, clean)).returning({ id: diemDanh.id });
+        counts.attendance += ddRes.length;
         const tbRes = await db.update(thongBaoKiemTra).set({ tenMH: patch.tenMH }).where(ilike(thongBaoKiemTra.maMH, clean)).returning({ id: thongBaoKiemTra.id });
         counts.examNotices += tbRes.length;
       }
@@ -2713,13 +2560,11 @@ export async function syncSubjectAcrossTables(
   updateList(memoryThiLaiHocLai, 'retakes');
 
   if (hasTen) {
-    if (!isLegacyAttendanceFrozen()) {
-      for (const row of memoryDiemDanh) {
-        if (row.maMH?.trim().toLowerCase() === clean && row.tenMH !== patch.tenMH) {
-          row.tenMH = patch.tenMH;
-          changed = true;
-          if (!db) counts.attendance++;
-        }
+    for (const row of memoryDiemDanh) {
+      if (row.maMH?.trim().toLowerCase() === clean && row.tenMH !== patch.tenMH) {
+        row.tenMH = patch.tenMH;
+        changed = true;
+        if (!db) counts.attendance++;
       }
     }
     for (const row of memoryThongBaoKiemTra) {

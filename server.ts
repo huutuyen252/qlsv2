@@ -43,6 +43,9 @@ import {
   getAllLop,
   upsertLop,
   deleteLop,
+  getAllDiemDanh,
+  createDiemDanh,
+  deleteDiemDanh,
   getAllThongBaoKiemTra,
   createThongBaoKiemTra,
   deleteThongBaoKiemTra,
@@ -53,6 +56,8 @@ import {
   clearAllOperationalData,
   deleteRenLuyen,
   deleteClassRenLuyen,
+  syncTrainingPointFromAttendance,
+  syncAllTrainingPointsFromAttendance,
   getAllAuditLogs,
   createAuditLog,
   clearAuditLogs,
@@ -80,38 +85,11 @@ import {
   PortalAuthRequest,
 } from './src/middleware/portalAuth';
 import { studentProfileRouter } from './src/routes/studentProfileRoutes';
-import { courseSectionRouter } from './src/routes/courseSectionRoutes';
-import { enrollmentRouter } from './src/routes/enrollmentRoutes';
-import { gradeRouter, studentGpaRouter } from './src/routes/gradeRoutes';
-import { attendanceRouter, studentAttendanceRouter } from './src/routes/attendanceRoutes';
-import { attendanceMigrationRouter } from './src/routes/attendanceMigrationRoutes';
-import { legacyAttendanceCompatRouter } from './src/routes/legacyAttendanceCompatRoutes';
-import { analyticsRouter } from './src/routes/analyticsRoutes';
-import { initAnalyticsCacheInvalidation } from './src/services/analyticsCacheService';
-import { ensureAttendanceMigrationSchema } from './src/services/attendanceMigrationService';
 import {
   ensureProfileExpansionSchema,
   cleanupStudentExpansionData,
   clearAllStudentExpansionData,
 } from './src/db/profileExpansionStore';
-import {
-  ensureCourseSectionsSchema,
-  clearAllCourseSectionsData,
-  countCourseSectionsReferencing,
-  countActiveCourseSectionsForLecturer,
-  countCourseSectionsByHocKyIds,
-} from './src/db/courseSectionStore';
-import {
-  ensureEnrollmentsSchema,
-  clearAllEnrollmentsData,
-  countEnrollmentsReferencing,
-} from './src/db/enrollmentStore';
-import { ensureGradesSchema, clearAllGradesData } from './src/db/gradeStore';
-import {
-  ensureAttendanceSchema,
-  clearAllAttendanceData,
-  countLockedAttendanceSessionsByUser,
-} from './src/db/attendanceStore';
 import { clearOperationalTrainingStudentData } from './src/db/trainingDbOperations';
 const failedLoginAttempts: Record<string, number> = {};
 
@@ -131,13 +109,7 @@ async function startServer() {
   const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
   try {
     await seedInitialDataIfNeeded();
-    await ensureCourseSectionsSchema();
-    await ensureEnrollmentsSchema();
-    await ensureGradesSchema();
-    await ensureAttendanceSchema();
-    await ensureAttendanceMigrationSchema();
     await ensureProfileExpansionSchema();
-    initAnalyticsCacheInvalidation();
     await dataSyncService.reconcileAllModules('SERVER_BOOT');
   } catch (err: any) {
     console.warn('[DB] Seeding/expansion/reconcile skipped:', err?.message);
@@ -147,11 +119,7 @@ async function startServer() {
   app.use((req, res, next) => {
     res.header('Access-Control-Allow-Origin', '*');
     res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
-    res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    res.header(
-      'Access-Control-Expose-Headers',
-      'Deprecation, Sunset, Link, X-Attendance-Legacy-Mode, X-Attendance-Data-Source, X-Analytics-Cache'
-    );
+    res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
     if (req.method === 'OPTIONS') {
       return res.sendStatus(200);
     }
@@ -168,33 +136,6 @@ async function startServer() {
 
   // Phân hệ Quản lý Điểm Rèn luyện Sinh viên (REST & Realtime SSE)
   app.use('/api/training-points', trainingPointRouter);
-
-  // Phân hệ Quản lý Lớp học phần (Course Sections - Phase 3.2)
-  app.use('/api/course-sections', courseSectionRouter);
-
-  // Phân hệ Quản lý Ghi danh Lớp học phần (Enrollments - Phase 3.3)
-  app.use('/api/enrollments', enrollmentRouter);
-
-  // Phân hệ Quản lý Điểm số chuẩn 3NF (Grades v2 - Phase 3.4, chạy song song với legacy /api/grades)
-  app.use('/api/v2/grades', gradeRouter);
-
-  // Báo cáo GPA chuẩn BEST_GRADE theo sinh viên (GET /api/students/:maSV/gpa - Phase 3.4)
-  app.use('/api/students', studentGpaRouter);
-
-  // Công cụ Chuyển đổi dữ liệu Điểm danh 3NF (Attendance Migration Framework - Phase 3.6.1, ADMIN ONLY)
-  app.use('/api/v2/attendance/migration', attendanceMigrationRouter);
-
-  // Phân hệ Quản lý Điểm danh chuẩn 3NF (Attendance v2 - Phase 3.5, chạy song song với legacy /api/attendance* & /api/diemdanh*)
-  app.use('/api/v2/attendance', attendanceRouter);
-
-  // Báo cáo tổng hợp chuyên cần theo sinh viên (GET /api/students/:maSV/attendance-summary - Phase 3.5)
-  app.use('/api/students', studentAttendanceRouter);
-
-  // Lớp tương thích ngược có kiểm soát cho Legacy Attendance (/api/attendance* & /api/diemdanh* - Phase 3.6.2)
-  app.use('/api', legacyAttendanceCompatRouter);
-
-  // Phân hệ Phân tích Học vụ chuẩn 3NF Read-Only (Analytics Foundation - Phase 3.7.1)
-  app.use('/api/v2/analytics', analyticsRouter);
 
   // ============================================================================
   // DATA SYNCHRONIZATION SERVICE ENDPOINTS (REALTIME SSE & RECONCILIATION)
@@ -218,235 +159,6 @@ async function startServer() {
     );
 
     const onSyncEvent = (event: DataSyncEvent) => {
-      if (event.type === 'entity.course_section.synced') {
-        if (authUser?.role === 'STUDENT') {
-          return;
-        }
-        if (authUser?.role === 'LECTURER') {
-          const isAssignedNow = Boolean(event.lecturerId && event.lecturerId === authUser.id);
-          const wasAssignedBefore = Boolean(
-            event.previousLecturerId && event.previousLecturerId === authUser.id
-          );
-          if (!isAssignedNow && !wasAssignedBefore) {
-            return;
-          }
-        }
-        res.write(`data: ${JSON.stringify(event)}\n\n`);
-        return;
-      }
-
-      if (event.type === 'entity.enrollment.synced') {
-        if (authUser?.role === 'LECTURER') {
-          if (!event.lecturerId || event.lecturerId !== authUser.id) {
-            return;
-          }
-          res.write(`data: ${JSON.stringify(event)}\n\n`);
-          return;
-        }
-        if (authUser?.role === 'STUDENT') {
-          if (!ownCode) {
-            return;
-          }
-          if (event.action === 'BULK_CREATED') {
-            const codes = Array.isArray(event.studentCodes) ? event.studentCodes : [];
-            const idx = codes.findIndex((c) => c.trim().toLowerCase() === ownCode);
-            if (idx === -1) {
-              return;
-            }
-            const ownStudentCode = codes[idx];
-            const ownEnrollmentId = Array.isArray(event.enrollmentIds)
-              ? event.enrollmentIds[idx]
-              : undefined;
-            const sanitized: DataSyncEvent = {
-              ...event,
-              maSV: ownStudentCode,
-              enrollmentId: ownEnrollmentId,
-              count: 1,
-              studentCodes: [ownStudentCode],
-              enrollmentIds: ownEnrollmentId ? [ownEnrollmentId] : [],
-            };
-            res.write(`data: ${JSON.stringify(sanitized)}\n\n`);
-            return;
-          }
-          if (!event.maSV || event.maSV.trim().toLowerCase() !== ownCode) {
-            return;
-          }
-          res.write(`data: ${JSON.stringify(event)}\n\n`);
-          return;
-        }
-        res.write(`data: ${JSON.stringify(event)}\n\n`);
-        return;
-      }
-
-      if (event.type === 'entity.grade.synced') {
-        if (authUser?.role === 'LECTURER') {
-          if (!event.lecturerId || event.lecturerId !== authUser.id) {
-            return;
-          }
-          res.write(`data: ${JSON.stringify(event)}\n\n`);
-          return;
-        }
-        if (authUser?.role === 'STUDENT') {
-          if (!ownCode) {
-            return;
-          }
-          // STUDENT must NEVER receive DRAFT / SUBMITTED / RETURNED_TO_DRAFT / DELETED grade events
-          if (
-            event.action === 'CREATED' ||
-            event.action === 'UPDATED' ||
-            event.action === 'SUBMITTED' ||
-            event.action === 'RETURNED_TO_DRAFT' ||
-            event.action === 'DELETED'
-          ) {
-            return;
-          }
-          if (event.action === 'BULK_FINALIZED') {
-            const codes = Array.isArray(event.studentCodes) ? event.studentCodes : [];
-            const idx = codes.findIndex((c) => c.trim().toLowerCase() === ownCode);
-            if (idx === -1) {
-              return;
-            }
-            const ownStudentCode = codes[idx];
-            const ownGradeId = Array.isArray(event.gradeIds) ? event.gradeIds[idx] : undefined;
-            const ownEnrollmentId = Array.isArray(event.enrollmentIds)
-              ? event.enrollmentIds[idx]
-              : undefined;
-            const sanitized: DataSyncEvent = {
-              ...event,
-              maSV: ownStudentCode,
-              gradeId: ownGradeId,
-              enrollmentId: ownEnrollmentId,
-              count: 1,
-              studentCodes: [ownStudentCode],
-              gradeIds: ownGradeId ? [ownGradeId] : [],
-              enrollmentIds: ownEnrollmentId ? [ownEnrollmentId] : [],
-              actor: undefined,
-            };
-            res.write(`data: ${JSON.stringify(sanitized)}\n\n`);
-            return;
-          }
-          if (!event.maSV || event.maSV.trim().toLowerCase() !== ownCode) {
-            return;
-          }
-          if (event.action === 'REOPENED') {
-            // Minimal revocation signal only (no draft scores, no internal reason/actor)
-            const sanitized: DataSyncEvent = {
-              ...event,
-              resultStatus: undefined,
-              actor: undefined,
-            };
-            res.write(`data: ${JSON.stringify(sanitized)}\n\n`);
-            return;
-          }
-          const sanitized: DataSyncEvent = {
-            ...event,
-            actor: undefined,
-          };
-          res.write(`data: ${JSON.stringify(sanitized)}\n\n`);
-          return;
-        }
-        res.write(`data: ${JSON.stringify(event)}\n\n`);
-        return;
-      }
-
-      if (event.type === 'entity.attendance.synced') {
-        if (authUser?.role === 'LECTURER') {
-          if (!event.lecturerId || event.lecturerId !== authUser.id) {
-            return;
-          }
-          res.write(`data: ${JSON.stringify(event)}\n\n`);
-          return;
-        }
-        if (authUser?.role === 'STUDENT') {
-          if (!ownCode) {
-            return;
-          }
-          // STUDENT must NEVER receive internal session lifecycle events
-          if (
-            event.action === 'SESSION_CREATED' ||
-            event.action === 'SESSION_UPDATED' ||
-            event.action === 'SESSION_CANCELLED' ||
-            event.action === 'SESSION_DELETED' ||
-            event.action === 'SESSION_REOPENED'
-          ) {
-            return;
-          }
-          if (event.action === 'BULK_MARKED') {
-            const codes = Array.isArray(event.studentCodes) ? event.studentCodes : [];
-            const idx = codes.findIndex((c) => c.trim().toLowerCase() === ownCode);
-            if (idx === -1) {
-              return;
-            }
-            const ownStudentCode = codes[idx];
-            const ownRecordId = Array.isArray(event.recordIds) ? event.recordIds[idx] : undefined;
-            const ownEnrollmentId = Array.isArray(event.enrollmentIds)
-              ? event.enrollmentIds[idx]
-              : undefined;
-            const sanitized: DataSyncEvent = {
-              ...event,
-              maSV: ownStudentCode,
-              recordId: ownRecordId,
-              enrollmentId: ownEnrollmentId,
-              count: 1,
-              createdCount: undefined,
-              updatedCount: undefined,
-              studentCodes: [ownStudentCode],
-              recordIds: ownRecordId ? [ownRecordId] : [],
-              enrollmentIds: ownEnrollmentId ? [ownEnrollmentId] : [],
-              actor: undefined,
-            };
-            res.write(`data: ${JSON.stringify(sanitized)}\n\n`);
-            return;
-          }
-          if (event.action === 'SESSION_LOCKED') {
-            const codes = Array.isArray(event.studentCodes) ? event.studentCodes : [];
-            const idx = codes.findIndex((c) => c.trim().toLowerCase() === ownCode);
-            if (idx === -1) {
-              return;
-            }
-            const ownStudentCode = codes[idx];
-            // Rec #13: explicitly preserve sessionStatus: 'LOCKED' for STUDENT UI refresh
-            const sanitized: DataSyncEvent = {
-              ...event,
-              maSV: ownStudentCode,
-              sessionStatus: 'LOCKED',
-              previousSessionStatus: undefined,
-              studentCodes: [ownStudentCode],
-              count: undefined,
-              createdCount: undefined,
-              updatedCount: undefined,
-              recordIds: undefined,
-              enrollmentIds: undefined,
-              actor: undefined,
-            };
-            res.write(`data: ${JSON.stringify(sanitized)}\n\n`);
-            return;
-          }
-          if (!event.maSV || event.maSV.trim().toLowerCase() !== ownCode) {
-            return;
-          }
-          if (event.action === 'RECORD_DELETED') {
-            // Rec #14: preserve recordId & sessionId (revocation target), strip attendanceStatus & actor
-            const sanitized: DataSyncEvent = {
-              ...event,
-              attendanceStatus: undefined,
-              actor: undefined,
-            };
-            res.write(`data: ${JSON.stringify(sanitized)}\n\n`);
-            return;
-          }
-          // RECORD_UPDATED
-          const sanitized: DataSyncEvent = {
-            ...event,
-            actor: undefined,
-          };
-          res.write(`data: ${JSON.stringify(sanitized)}\n\n`);
-          return;
-        }
-        res.write(`data: ${JSON.stringify(event)}\n\n`);
-        return;
-      }
-
       if (isStudent) {
         if (event.type === 'entity.student.synced' || event.type === 'entity.student.deleted') {
           if (event.maSV.trim().toLowerCase() !== ownCode) return;
@@ -855,16 +567,6 @@ async function startServer() {
       if (!existingUser) {
         return res.status(404).json({ success: false, message: 'Không tìm thấy người dùng' });
       }
-      if (existingUser.role === 'LECTURER' && role && role !== 'LECTURER') {
-        const activeSectionCount = await countActiveCourseSectionsForLecturer(id);
-        if (activeSectionCount > 0) {
-          return res.status(409).json({
-            success: false,
-            code: 'LECTURER_ASSIGNED_TO_ACTIVE_SECTION',
-            message: `Không thể thay đổi vai trò giảng viên đang phụ trách ${activeSectionCount} lớp học phần ở trạng thái ACTIVE.`,
-          });
-        }
-      }
       const updateData: any = {};
       if (role) updateData.role = role;
       if (permissions) {
@@ -910,16 +612,6 @@ async function startServer() {
         return res.status(404).json({ success: false, message: 'Không tìm thấy người dùng' });
       }
       const newStatus = status || 'ACTIVE';
-      if (existingUser.role === 'LECTURER' && newStatus === 'LOCKED') {
-        const activeSectionCount = await countActiveCourseSectionsForLecturer(id);
-        if (activeSectionCount > 0) {
-          return res.status(409).json({
-            success: false,
-            code: 'LECTURER_ASSIGNED_TO_ACTIVE_SECTION',
-            message: `Không thể khóa tài khoản giảng viên đang phụ trách ${activeSectionCount} lớp học phần ở trạng thái ACTIVE.`,
-          });
-        }
-      }
       const updated = await updateUser(id, { status: newStatus });
       if (newStatus === 'ACTIVE') {
         failedLoginAttempts[existingUser.username.toLowerCase()] = 0;
@@ -933,22 +625,6 @@ async function startServer() {
     try {
       const { id } = req.params;
       const targetUser = await getUserById(id);
-      const lecturerSectionCount = await countCourseSectionsReferencing('LECTURER', id);
-      if (lecturerSectionCount > 0) {
-        return res.status(409).json({
-          success: false,
-          code: 'LECTURER_IN_USE',
-          message: `Không thể xóa tài khoản giảng viên vì đang được phân công cho ${lecturerSectionCount} lớp học phần.`,
-        });
-      }
-      const lockedAttendanceSessionCount = await countLockedAttendanceSessionsByUser(id);
-      if (lockedAttendanceSessionCount > 0) {
-        return res.status(409).json({
-          success: false,
-          code: 'USER_IN_USE',
-          message: `Không thể xóa tài khoản vì đang là người khóa ${lockedAttendanceSessionCount} buổi điểm danh (LOCKED). Vui lòng mở lại (reopen) các buổi điểm danh liên quan trước khi xóa.`,
-        });
-      }
       await deleteUser(id);
       await createAuditLog({
         user: 'admin',
@@ -1090,14 +766,6 @@ async function startServer() {
   app.delete('/api/students/:maSV', requirePortalRoles('ADMIN'), async (req: PortalAuthRequest, res: Response) => {
     try {
       const { maSV } = req.params;
-      const enrollmentCount = await countEnrollmentsReferencing('STUDENT', maSV);
-      if (enrollmentCount > 0) {
-        return res.status(409).json({
-          success: false,
-          code: 'STUDENT_HAS_ENROLLMENTS',
-          message: `Không thể xóa sinh viên "${maSV}" vì đang tồn tại ${enrollmentCount} bản ghi ghi danh (enrollments) liên kết.`,
-        });
-      }
       await dataSyncService.syncStudentDeletion(maSV, {
         actor: req.authUser?.username || 'admin',
         cleanupExpansion: cleanupStudentExpansionData,
@@ -1782,14 +1450,6 @@ async function startServer() {
   app.delete(['/api/hocky/:id', '/hocky/:id'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      const refCount = await countCourseSectionsReferencing('HOC_KY', id);
-      if (refCount > 0) {
-        return res.status(409).json({
-          success: false,
-          code: 'HOC_KY_IN_USE',
-          message: `Không thể xóa học kỳ vì đang có ${refCount} lớp học phần tham chiếu.`,
-        });
-      }
       await deleteHocKy(id);
       return res.json({ success: true, message: 'Đã xóa học kỳ khỏi CSDL PostgreSQL' });
     } catch (error: any) {
@@ -1842,18 +1502,6 @@ async function startServer() {
     try {
       const { id } = req.params;
       const { deleteSchedule } = req.query;
-      const allSemesters = await getAllHocKy();
-      const relatedHocKyIds = allSemesters
-        .filter((hk: any) => hk.namHocID === id)
-        .map((hk: any) => hk.hocKyID);
-      const refCount = await countCourseSectionsByHocKyIds(relatedHocKyIds);
-      if (refCount > 0) {
-        return res.status(409).json({
-          success: false,
-          code: 'NAM_HOC_IN_USE',
-          message: `Không thể xóa năm học vì có ${refCount} lớp học phần thuộc các học kỳ của năm học này.`,
-        });
-      }
       await deleteNamHoc(id);
       if (deleteSchedule === 'true' || deleteSchedule === '1') {
         await deleteThoiKhoaBieuByYear(id);
@@ -2088,7 +1736,69 @@ async function startServer() {
       return res.status(500).json({ success: false, message: error.message });
     }
   });
-  // Legacy /api/attendance* & /api/diemdanh* routes are handled by legacyAttendanceCompatRouter (Phase 3.6.2)
+  app.get(['/api/attendance', '/api/diemdanh'], requirePortalAuth, async (req: Request, res: Response) => {
+    try {
+      const { maSV, maMH } = req.query;
+      const list = await getAllDiemDanh(maSV as string, maMH as string);
+      return res.json({ success: true, data: list });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, message: error.message });
+    }
+  });
+  app.post(['/api/attendance', '/api/diemdanh'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
+    try {
+      const { id, maSV, hoTenSV, maMH, tenMH, lop, ngay, soTietNghi, coPhep, ghiChu, nguoiDiemDanh } = req.body;
+      if (!maSV || !maMH || !ngay) {
+        return res.status(400).json({ success: false, message: 'Thiếu thông tin điểm danh bắt buộc' });
+      }
+      const student = await getSinhVienByMaSV(maSV);
+      const monHocObj = await getMonHocByMaMH(maMH);
+      const item = {
+        id: id || `dd-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        maSV,
+        hoTenSV: student?.hoTen || hoTenSV || '',
+        maMH,
+        tenMH: monHocObj?.tenMH || tenMH || '',
+        lop: student?.lop || lop || '',
+        ngay,
+        soTietNghi: soTietNghi === undefined || soTietNghi === null ? 1 : Number(soTietNghi),
+        coPhep: Boolean(coPhep),
+        ghiChu: ghiChu || '',
+        nguoiDiemDanh: nguoiDiemDanh || 'Giảng viên',
+        createdAt: new Date().toISOString(),
+      };
+      const saved = await createDiemDanh(item);
+      return res.status(201).json({
+        success: true,
+        message: 'Ghi nhận điểm danh thành công',
+        data: saved,
+      });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, message: error.message });
+    }
+  });
+  app.delete(['/api/attendance/:id', '/api/diemdanh/:id'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      await deleteDiemDanh(id);
+      return res.json({ success: true, message: 'Đã xóa bản ghi điểm danh thành công' });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, message: error.message });
+    }
+  });
+  app.post(['/api/attendance/sync-training-points', '/api/diemdanh/sync-training-points'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
+    try {
+      const results = await syncAllTrainingPointsFromAttendance();
+      return res.json({
+        success: true,
+        message: `Đã đồng bộ điểm rèn luyện chuyên cần cho ${results.length} sinh viên`,
+        count: results.length,
+        data: results,
+      });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, message: error.message });
+    }
+  });
   app.get(['/api/exam-notices', '/api/thongbao-kiemtra'], requirePortalAuth, async (req: Request, res: Response) => {
     try {
       const { maMH } = req.query;
@@ -2255,14 +1965,6 @@ async function startServer() {
   app.delete(['/api/subjects/:maMH', '/api/monhoc/:maMH'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
     try {
       const { maMH } = req.params;
-      const refCount = await countCourseSectionsReferencing('MON_HOC', maMH);
-      if (refCount > 0) {
-        return res.status(409).json({
-          success: false,
-          code: 'MON_HOC_IN_USE',
-          message: `Không thể xóa môn học ${maMH} vì đang có ${refCount} lớp học phần tham chiếu.`,
-        });
-      }
       await deleteMonHoc(maMH);
       return res.json({ success: true, message: 'Đã xóa môn học khỏi PostgreSQL' });
     } catch (error: any) {
@@ -2330,10 +2032,6 @@ async function startServer() {
   });
   app.post('/api/admin/clear-all-data', requirePortalRoles('ADMIN'), async (req: Request, res: Response) => {
     try {
-      await clearAllAttendanceData();
-      await clearAllGradesData();
-      await clearAllEnrollmentsData();
-      await clearAllCourseSectionsData();
       await clearAllOperationalData();
       await clearAllStudentExpansionData();
       clearOperationalTrainingStudentData();

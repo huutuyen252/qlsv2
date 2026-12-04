@@ -1,31 +1,30 @@
-import React, { useState, useEffect, useMemo, useId, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useId } from 'react';
 import {
   ThoiKhoaBieu,
   SinhVien,
   UserRole,
   HocKy,
   NamHoc,
+  DiemDanh,
   ThongBaoKiemTra,
   MonHoc,
   NghiLe,
-  AttendanceRecordView,
-  CourseSectionView,
-  StudentAttendanceSummaryReport,
 } from '../../types';
 import { ScheduleFileUploadModal } from './ScheduleFileUploadModal';
 import { ScheduleEditModal } from './ScheduleEditModal';
-import { AttendanceModal, AttendanceModalContext } from './AttendanceModal';
+import { AttendanceModal } from './AttendanceModal';
 import { ExamNoticeModal } from './ExamNoticeModal';
 import { HolidayModal } from './HolidayModal';
 import { SemesterAcademicYearModule } from './SemesterAcademicYearModule';
 import { apiService } from '../../services/apiService';
 import {
   clientSyncService,
-  isAttendanceSyncEvent,
+  applyStudentSyncToAttendance,
+  applyStaffRenameToAttendance,
   applyStaffRenameToExamNotices,
+  applySubjectSyncToAttendance,
   applySubjectSyncToExamNotices,
 } from '../../services/clientSyncService';
-import { clampSessionPeriodsCount } from '../../utils/attendanceProjection';
 import { isSubjectMatchingClass } from '../../utils/subjectHelper';
 import {
   Calendar,
@@ -676,10 +675,7 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isModalOpen, isImportModalOpen, isDeleteScheduleModalOpen, confirmState]);
 
-  const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecordView[]>([]);
-  const [courseSections, setCourseSections] = useState<CourseSectionView[]>([]);
-  const [studentAttendanceSummary, setStudentAttendanceSummary] =
-    useState<StudentAttendanceSummaryReport | null>(null);
+  const [attendanceList, setAttendanceList] = useState<DiemDanh[]>([]);
   const [examNotices, setExamNotices] = useState<ThongBaoKiemTra[]>([]);
   const [holidays, setHolidays] = useState<NghiLe[]>([]);
   const [isHolidayModalOpen, setIsHolidayModalOpen] = useState<boolean>(false);
@@ -692,42 +688,29 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
     ngay: string;
     thu: number;
   } | null>(null);
-  const [attendanceContext, setAttendanceContext] = useState<AttendanceModalContext | null>(null);
-  const sseRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [attendanceContext, setAttendanceContext] = useState<{
+    maMH: string;
+    tenMH: string;
+    lop?: string;
+    ngay: string;
+    soTiet: number;
+    soTinChi: number;
+  } | null>(null);
 
-  const loadAttendanceAndNotices = useCallback(async () => {
+  const loadAttendanceAndNotices = async () => {
     try {
-      const canManageAttendance = userRole === 'ADMIN' || userRole === 'LECTURER';
-      const studentCode = userRole === 'STUDENT' ? (currentStudentCode || '').trim() : '';
-
-      const [attRes, noticeRes, holidayRes, secRes, studentSumRes] = await Promise.all([
-        apiService.getAttendanceRecords(),
+      const [attRes, noticeRes, holidayRes] = await Promise.all([
+        apiService.getAttendance(),
         apiService.getExamNotices(),
         apiService.getHolidays(),
-        canManageAttendance
-          ? apiService.getCourseSections()
-          : Promise.resolve({ success: false, data: [] as CourseSectionView[] }),
-        studentCode
-          ? apiService.getStudentAttendanceSummary(studentCode)
-          : Promise.resolve({ success: false, data: undefined }),
       ]);
-      if (attRes.success && attRes.data) setAttendanceRecords(attRes.data);
+      if (attRes.success && attRes.data) setAttendanceList(attRes.data);
       if (noticeRes.success && noticeRes.data) setExamNotices(noticeRes.data);
       if (holidayRes.success && holidayRes.data) setHolidays(holidayRes.data);
-      if (canManageAttendance && secRes.success && secRes.data) {
-        setCourseSections(secRes.data);
-      }
-      if (studentCode) {
-        if (studentSumRes.success && studentSumRes.data) {
-          setStudentAttendanceSummary(studentSumRes.data);
-        }
-      } else {
-        setStudentAttendanceSummary(null);
-      }
     } catch {
       // ignore non-fatal
     }
-  }, [userRole, currentStudentCode]);
+  };
 
   const loadHolidays = async () => {
     try {
@@ -739,53 +722,36 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
   };
 
   useEffect(() => {
-    void loadAttendanceAndNotices();
-
-    const scheduleDebouncedReload = () => {
-      if (sseRefreshTimerRef.current) clearTimeout(sseRefreshTimerRef.current);
-      sseRefreshTimerRef.current = setTimeout(() => {
-        void loadAttendanceAndNotices();
-      }, 250);
-    };
+    loadAttendanceAndNotices();
 
     const unsub = clientSyncService.subscribe((event) => {
-      if (isAttendanceSyncEvent(event)) {
-        scheduleDebouncedReload();
-      } else if (event.type === 'entity.student.synced' || event.type === 'entity.student.deleted') {
-        scheduleDebouncedReload();
+      if (event.type === 'entity.student.synced') {
+        setAttendanceList((prev) => applyStudentSyncToAttendance(prev, event.maSV, event.patch));
+      } else if (event.type === 'entity.student.deleted') {
+        const cleanCode = event.maSV.trim().toLowerCase();
+        setAttendanceList((prev) => prev.filter((a) => a.maSV.trim().toLowerCase() !== cleanCode));
       } else if (event.type === 'entity.user.synced' && event.staffRename) {
         const { oldFullName, newFullName } = event.staffRename;
+        setAttendanceList((prev) => applyStaffRenameToAttendance(prev, oldFullName, newFullName));
         setExamNotices((prev) => applyStaffRenameToExamNotices(prev, oldFullName, newFullName));
-        scheduleDebouncedReload();
       } else if (event.type === 'entity.subject.synced') {
+        setAttendanceList((prev) => applySubjectSyncToAttendance(prev, event.maMH, event.patch));
         setExamNotices((prev) => applySubjectSyncToExamNotices(prev, event.maMH, event.patch));
-        scheduleDebouncedReload();
       } else if (event.type === 'entity.reconciled') {
-        scheduleDebouncedReload();
+        loadAttendanceAndNotices();
       }
     });
 
-    const unsubReconnect = clientSyncService.onReconnect(() => {
-      scheduleDebouncedReload();
-    });
+    return () => unsub();
+  }, []);
 
-    return () => {
-      unsub();
-      unsubReconnect();
-      if (sseRefreshTimerRef.current) {
-        clearTimeout(sseRefreshTimerRef.current);
-        sseRefreshTimerRef.current = null;
-      }
-    };
-  }, [loadAttendanceAndNotices]);
-
-  const getScheduleDateISO = (weekNum: number, dayKey: number) => {
-    const startDate = getWeekStartDate(weekNum || 1);
-    const date = new Date(startDate);
-    date.setDate(startDate.getDate() + (dayKey - 2));
-    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(
-      date.getDate()
-    ).padStart(2, '0')}`;
+  const handleSaveAttendance = async (record: Partial<DiemDanh>) => {
+    const res = await apiService.saveAttendance(record);
+    if (res.success) {
+      await loadAttendanceAndNotices();
+    } else {
+      setActionError(res.message || 'Lưu điểm danh thất bại.');
+    }
   };
 
   const openAttendanceForSchedule = (course: ThoiKhoaBieu, dayKey: number) => {
@@ -795,14 +761,20 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
       maMH: course.maMH,
       tenMH: course.tenMH,
       lop: course.lop || (selectedClass !== 'ALL' ? selectedClass : undefined),
-      hocKy: course.hocKy,
-      namHoc: course.namHoc,
-      ngay: getScheduleDateISO(selectedWeek, dayKey),
-      displayDate: getDayDateStr(selectedWeek, dayKey),
-      soTiet: clampSessionPeriodsCount(lesson?.soTiet, 3),
-      soTinChi: course.soTinChi || 3,
+      ngay: getDayDateStr(selectedWeek, dayKey),
+      soTiet: lesson?.soTiet || course.soTinChi * 15 || 1,
+      soTinChi: course.soTinChi || 1,
     });
     setIsAttendanceModalOpen(true);
+  };
+
+  const getScheduleDateISO = (weekNum: number, dayKey: number) => {
+    const startDate = getWeekStartDate(weekNum || 1);
+    const date = new Date(startDate);
+    date.setDate(startDate.getDate() + (dayKey - 2));
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(
+      date.getDate()
+    ).padStart(2, '0')}`;
   };
 
   const getHolidayForDay = (weekNum: number, dayKey: number) => {
@@ -835,6 +807,15 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
       thu: dayKey,
     });
     setIsExamNoticeModalOpen(true);
+  };
+
+  const handleDeleteAttendance = async (id: string) => {
+    const res = await apiService.deleteAttendance(id);
+    if (res.success) {
+      await loadAttendanceAndNotices();
+    } else {
+      setActionError(res.message || 'Xóa lượt điểm danh thất bại.');
+    }
   };
 
   const handleSaveExamNotice = async (notice: Partial<ThongBaoKiemTra>) => {
@@ -962,19 +943,47 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
   ]);
 
   const studentAbsenceWarnings = useMemo(() => {
-    if (userRole !== 'STUDENT' || !currentStudentCode || !studentAttendanceSummary) return [];
-    return (studentAttendanceSummary.enrollments || [])
-      .filter((enr) => !enr.isExamEligible || enr.warningLevel !== 'NONE')
-      .map((enr) => ({
-        maMH: enr.maMH,
-        tenMH: enr.tenMH || enr.maMH,
-        totalMissed: enr.totalMissedPeriods,
-        totalPeriods: enr.plannedCurriculumPeriods,
-        credits: enr.soTinChi,
-        percentage: enr.absenceRateCurriculum,
-        isDanger: !enr.isExamEligible || enr.warningLevel === 'EXAM_BARRED',
-      }));
-  }, [userRole, currentStudentCode, studentAttendanceSummary]);
+    if (userRole !== 'STUDENT' || !currentStudentCode) return [];
+    const svCode = currentStudentCode.toLowerCase();
+    const svAtt = attendanceList.filter((a) => a.maSV.toLowerCase() === svCode);
+    const mapMH = new Map<string, { maMH: string; tenMH: string; totalMissed: number }>();
+    svAtt.forEach((a) => {
+      const existing = mapMH.get(a.maMH) || {
+        maMH: a.maMH,
+        tenMH: a.tenMH || a.maMH,
+        totalMissed: 0,
+      };
+      existing.totalMissed += a.soTietNghi || 0;
+      mapMH.set(a.maMH, existing);
+    });
+    const warnings: {
+      maMH: string;
+      tenMH: string;
+      totalMissed: number;
+      totalPeriods: number;
+      credits: number;
+      percentage: number;
+      isDanger: boolean;
+    }[] = [];
+    mapMH.forEach((item, maMH) => {
+      const schItem = schedule.find((s) => s.maMH === maMH);
+      const credits = schItem?.soTinChi || 3;
+      const totalPeriods = credits * 15;
+      const percentage = (item.totalMissed / totalPeriods) * 100;
+      if (percentage >= 15) {
+        warnings.push({
+          maMH: item.maMH,
+          tenMH: item.tenMH,
+          totalMissed: item.totalMissed,
+          totalPeriods,
+          credits,
+          percentage,
+          isDanger: percentage >= 20,
+        });
+      }
+    });
+    return warnings;
+  }, [userRole, currentStudentCode, attendanceList, schedule]);
 
   const daysOfWeek = [
     { key: 2, label: 'Thứ 2' },
@@ -3291,13 +3300,13 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
       <AttendanceModal
         isOpen={isAttendanceModalOpen}
         onClose={() => setIsAttendanceModalOpen(false)}
-        attendanceRecords={attendanceRecords}
-        courseSections={courseSections}
+        attendanceList={attendanceList}
         schedule={schedule}
         students={students}
         userRole={userRole}
         currentUserFullName={currentUserFullName}
-        onAttendanceMutated={loadAttendanceAndNotices}
+        onSaveAttendance={handleSaveAttendance}
+        onDeleteAttendance={handleDeleteAttendance}
         attendanceContext={attendanceContext}
       />
 

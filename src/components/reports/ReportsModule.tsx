@@ -11,8 +11,6 @@
 import React, { useEffect, useState, useMemo, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import { apiService } from '../../services/apiService';
-import { clientSyncService, isAttendanceSyncEvent } from '../../services/clientSyncService';
-import { projectAttendanceRecordsToDiemDanhList } from '../../utils/attendanceProjection';
 import { triggerPrintWithFallback, downloadPrintableHtml } from '../../utils/printHelper';
 import { SPECIALIZED_FACULTIES } from '../../utils/classHelper';
 import { ReportView, ReportFilterControl } from './ReportView';
@@ -27,7 +25,6 @@ import {
   SinhVien,
   MonHoc,
   DiemDanh,
-  StudentAttendanceSummaryReport,
   ThoiKhoaBieu,
   ThongBaoKiemTra,
   HocKy,
@@ -134,13 +131,10 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [allGrades, setAllGrades] = useState<Diem[]>(grades);
   const [attendanceList, setAttendanceList] = useState<DiemDanh[]>([]);
-  const [studentAttendanceSummary, setStudentAttendanceSummary] =
-    useState<StudentAttendanceSummaryReport | null>(null);
   const [examNotices, setExamNotices] = useState<ThongBaoKiemTra[]>([]);
   const [lastUpdatedLabel, setLastUpdatedLabel] = useState<string>(() =>
     new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
   );
-  const sseRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Navigation mode for Admin: 'DASHBOARD' | 'CLASS_DRILLDOWN' | 'QUICK_REPORT'
   const [adminTab, setAdminTab] = useState<'DASHBOARD' | 'CLASS_DRILLDOWN' | 'QUICK_REPORT'>(initialTab);
@@ -204,25 +198,12 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
     setLoading(true);
     setFetchError(null);
     try {
-      const trimmedStudentCode = isStudent ? (currentStudentCode || '').trim() : '';
-      const [resAtt, resStudentSummary, resGrades, resNotices] = await Promise.all([
-        apiService.getAttendanceRecords(),
-        trimmedStudentCode
-          ? apiService.getStudentAttendanceSummary(trimmedStudentCode)
-          : Promise.resolve({ success: false, data: undefined }),
+      const [resAtt, resGrades, resNotices] = await Promise.all([
+        apiService.getAttendance(),
         grades.length > 0 ? Promise.resolve({ success: true, data: grades }) : apiService.getGrades(),
         apiService.getExamNotices().catch(() => ({ success: false, data: [] as ThongBaoKiemTra[] })),
       ]);
-      if (resAtt?.success && resAtt.data) {
-        setAttendanceList(projectAttendanceRecordsToDiemDanhList(resAtt.data));
-      }
-      if (trimmedStudentCode) {
-        if (resStudentSummary?.success && resStudentSummary.data) {
-          setStudentAttendanceSummary(resStudentSummary.data);
-        }
-      } else {
-        setStudentAttendanceSummary(null);
-      }
+      if (resAtt?.success && resAtt.data) setAttendanceList(resAtt.data);
       if (resNotices?.success && resNotices.data) setExamNotices(resNotices.data);
       if (resGrades?.success && resGrades.data) {
         setAllGrades(resGrades.data);
@@ -256,44 +237,21 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
       if (!isMounted) return;
       await fetchData();
     };
-    void load();
-
-    const scheduleDebouncedRefresh = () => {
-      if (sseRefreshTimerRef.current) clearTimeout(sseRefreshTimerRef.current);
-      sseRefreshTimerRef.current = setTimeout(() => {
-        if (isMounted) void fetchData();
-      }, 250);
-    };
+    load();
 
     const handleUpdate = () => {
-      if (isMounted) scheduleDebouncedRefresh();
+      if (isMounted) fetchData();
     };
     window.addEventListener('app-data-updated', handleUpdate);
     window.addEventListener('attendance-updated', handleUpdate);
     window.addEventListener('exam-notices-updated', handleUpdate);
-
-    const unsubSse = clientSyncService.subscribe((event) => {
-      if (isAttendanceSyncEvent(event) || event.type === 'entity.reconciled') {
-        scheduleDebouncedRefresh();
-      }
-    });
-    const unsubReconnect = clientSyncService.onReconnect(() => {
-      scheduleDebouncedRefresh();
-    });
-
     return () => {
       isMounted = false;
       window.removeEventListener('app-data-updated', handleUpdate);
       window.removeEventListener('attendance-updated', handleUpdate);
       window.removeEventListener('exam-notices-updated', handleUpdate);
-      unsubSse();
-      unsubReconnect();
-      if (sseRefreshTimerRef.current) {
-        clearTimeout(sseRefreshTimerRef.current);
-        sseRefreshTimerRef.current = null;
-      }
     };
-  }, [grades, activeSemester, isStudent, currentStudentCode]);
+  }, [grades, activeSemester]);
 
   // Dynamic Faculties (always includes the 2 specialized faculties)
   const uniqueFaculties = useMemo(() => {
@@ -426,22 +384,8 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
       }
     });
 
-    // 3. Attach Grades & Canonical Attendance Summary (fallback to projected records if no summary row)
+    // 3. Attach Grades & Attendance
     const studentAtt = (attendanceList || []).filter((a) => a.maSV?.toLowerCase() === myStudentCode);
-    const summaryByMaMH = new Map<
-      string,
-      StudentAttendanceSummaryReport['enrollments'][number]
-    >();
-    (studentAttendanceSummary?.enrollments || []).forEach((enr) => {
-      const existing = summaryByMaMH.get(enr.maMH);
-      const matchesActiveSem =
-        !currentActiveSemester ||
-        enr.hocKyId === currentActiveSemester ||
-        (enr.tenHocKy || '').includes(currentActiveSemester);
-      if (!existing || matchesActiveSem) {
-        summaryByMaMH.set(enr.maMH, enr);
-      }
-    });
 
     courseMap.forEach((item, maMH) => {
       const matchingGrade = studentActiveSemesterGrades.find((g) => g.maMH === maMH);
@@ -454,50 +398,33 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
         }
       }
 
-      const canonicalSummary = summaryByMaMH.get(maMH);
-      if (canonicalSummary) {
-        item.soTinChi = canonicalSummary.soTinChi || item.soTinChi;
-        item.totalPeriods = canonicalSummary.plannedCurriculumPeriods || item.soTinChi * 15;
-        item.missedPeriods = canonicalSummary.totalMissedPeriods;
-        item.absencePct = canonicalSummary.absenceRateCurriculum;
-      } else {
-        const attRecords = studentAtt.filter((a) => a.maMH === maMH);
-        const missed = attRecords.reduce((sum, r) => sum + (r.soTietNghi || 0), 0);
-        item.missedPeriods = missed;
-        item.absencePct = item.totalPeriods > 0 ? (missed / item.totalPeriods) * 100 : 0;
-      }
+      const attRecords = studentAtt.filter((a) => a.maMH === maMH);
+      const missed = attRecords.reduce((sum, r) => sum + (r.soTietNghi || 0), 0);
+      item.missedPeriods = missed;
+      item.absencePct = item.totalPeriods > 0 ? (missed / item.totalPeriods) * 100 : 0;
     });
 
     // Also include any courses that have grades but were not in schedule
     studentActiveSemesterGrades.forEach((g) => {
       if (!courseMap.has(g.maMH)) {
-        const canonicalSummary = summaryByMaMH.get(g.maMH);
-        const totalPeriods =
-          canonicalSummary?.plannedCurriculumPeriods || (g.soTinChi || 3) * 15;
+        const totalPeriods = (g.soTinChi || 3) * 15;
         const attRecords = studentAtt.filter((a) => a.maMH === g.maMH);
-        const missed = canonicalSummary
-          ? canonicalSummary.totalMissedPeriods
-          : attRecords.reduce((sum, r) => sum + (r.soTietNghi || 0), 0);
-        const absencePct = canonicalSummary
-          ? canonicalSummary.absenceRateCurriculum
-          : totalPeriods > 0
-          ? (missed / totalPeriods) * 100
-          : 0;
+        const missed = attRecords.reduce((sum, r) => sum + (r.soTietNghi || 0), 0);
         courseMap.set(g.maMH, {
           maMH: g.maMH,
           tenMH: g.tenMH || g.maMH,
-          soTinChi: canonicalSummary?.soTinChi || g.soTinChi || 3,
+          soTinChi: g.soTinChi || 3,
           giangVien: 'Khoa phân công',
           diem: g,
           missedPeriods: missed,
           totalPeriods,
-          absencePct,
+          absencePct: totalPeriods > 0 ? (missed / totalPeriods) * 100 : 0,
         });
       }
     });
 
     return Array.from(courseMap.values());
-  }, [isStudent, myStudentCode, schedule, subjects, currentStudentObj, currentActiveSemester, studentActiveSemesterGrades, attendanceList, studentAttendanceSummary]);
+  }, [isStudent, myStudentCode, schedule, subjects, currentStudentObj, currentActiveSemester, studentActiveSemesterGrades, attendanceList]);
 
   // Student Academic Stats (Học tập học kỳ hiện tại)
   const studentAcademicSummary = useMemo(() => {
