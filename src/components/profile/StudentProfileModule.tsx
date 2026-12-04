@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useId, useCallback, useRef } from 'react';
-import * as XLSX from 'xlsx';
+import { exportSheetsToXlsx, readSpreadsheetToJson } from '../../utils/spreadsheetUtils';
 import {
   AdministrativeUnit,
   SinhVien,
@@ -987,11 +987,8 @@ export const StudentProfileModule: React.FC<StudentProfileModuleProps> = ({
           },
         ];
 
-    const worksheet = XLSX.utils.json_to_sheet(sampleData);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, 'DanhSachSinhVien');
     const safeName = activeTargetClass ? activeTargetClass.replace(/[^\p{L}\p{N}_-]+/gu, '_') : 'SinhVien';
-    XLSX.writeFile(workbook, `Mau_Import_${safeName}.xlsx`);
+    void exportSheetsToXlsx([{ name: 'DanhSachSinhVien', rows: sampleData }], `Mau_Import_${safeName}.xlsx`);
   };
 
   const handleExcelFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -999,13 +996,10 @@ export const StudentProfileModule: React.FC<StudentProfileModuleProps> = ({
     if (!file) return;
 
     const reader = new FileReader();
-    reader.onload = (evt) => {
+    reader.onload = async (evt) => {
       try {
-        const bstr = evt.target?.result;
-        const wb = XLSX.read(bstr, { type: 'binary' });
-        const wsname = wb.SheetNames[0];
-        const ws = wb.Sheets[wsname];
-        const data = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws);
+        const buf = evt.target?.result as ArrayBuffer;
+        const data = await readSpreadsheetToJson<Record<string, unknown>>(buf);
 
         const parsed: Partial<SinhVien>[] = data
           .map((row) => {
@@ -1063,7 +1057,7 @@ export const StudentProfileModule: React.FC<StudentProfileModuleProps> = ({
         showToast('Không thể đọc tệp Excel. Vui lòng kiểm tra lại định dạng tệp.', 'error');
       }
     };
-    reader.readAsBinaryString(file);
+    reader.readAsArrayBuffer(file);
   };
 
   const handleConfirmImportExcel = () => {

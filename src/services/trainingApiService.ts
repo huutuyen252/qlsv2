@@ -17,13 +17,14 @@ import {
   TransactionStatus,
 } from '../types/trainingPoint';
 
-import { getAuthHeaders, getAuthToken } from './apiService';
+import { getAuthHeaders } from './apiService';
 
 const API_BASE = '/api/training-points';
 
 const authFetch = (input: RequestInfo | URL, init: RequestInit = {}) => {
   return fetch(input, {
     ...init,
+    credentials: 'include',
     headers: getAuthHeaders(init.headers),
   });
 };
@@ -318,11 +319,7 @@ export const trainingApiService = {
       return () => {};
     }
 
-    const token = getAuthToken();
-    if (!token) {
-      return () => {};
-    }
-    const eventSource = new EventSource(`${API_BASE}/events?token=${encodeURIComponent(token)}`);
+    const eventSource = new EventSource(`${API_BASE}/events`, { withCredentials: true });
 
     eventSource.onmessage = (event) => {
       try {

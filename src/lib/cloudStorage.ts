@@ -1,6 +1,4 @@
 import { v2 as cloudinary } from 'cloudinary';
-import path from 'path';
-import fs from 'fs';
 
 // Lazy Cloudinary initialization
 let isCloudinaryConfigured = false;
@@ -27,7 +25,7 @@ function getCloudinary() {
 
 export interface UploadResult {
   url: string;
-  provider: 'cloudinary' | 'firebase' | 'local';
+  provider: 'cloudinary' | 'local';
   publicId?: string;
   format?: string;
   sizeBytes?: number;
@@ -80,20 +78,11 @@ export async function uploadToCloudStorage(
 export function getStorageStatus() {
   const cloud = getCloudinary();
   const hasCloudinary = Boolean(cloud);
-  const hasFirebaseAdmin = Boolean(
-    process.env.FIREBASE_PROJECT_ID ||
-    process.env.FIREBASE_CREDENTIALS_PATH ||
-    fs.existsSync(path.join(process.cwd(), 'firebase-credentials.json'))
-  );
 
   return {
     cloudinary: {
       configured: hasCloudinary,
       cloudName: process.env.CLOUDINARY_CLOUD_NAME || null,
-    },
-    firebase: {
-      configured: hasFirebaseAdmin,
-      projectId: process.env.FIREBASE_PROJECT_ID || 'triple-network-nxctm',
     },
   };
 }

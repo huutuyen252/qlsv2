@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import * as XLSX from 'xlsx';
+import { exportSheetsToXlsx, readSpreadsheetToJson } from '../../utils/spreadsheetUtils';
 import {
   AdministrativeUnit,
   AdministrativeUnitHistory,
@@ -253,22 +253,13 @@ export const AdminCatalogsModule: React.FC<AdminCatalogsModuleProps> = ({ showTo
       },
     ];
 
-    const wsData = XLSX.utils.json_to_sheet(templateRows);
-    wsData['!cols'] = [
-      { wch: 14 },
-      { wch: 14 },
-      { wch: 28 },
-      { wch: 40 },
-      { wch: 24 },
-      { wch: 10 },
-    ];
-    const wsGuide = XLSX.utils.json_to_sheet(guideRows);
-    wsGuide['!cols'] = [{ wch: 18 }, { wch: 20 }, { wch: 76 }];
-
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, wsData, 'DVHC');
-    XLSX.utils.book_append_sheet(wb, wsGuide, 'HuongDan');
-    XLSX.writeFile(wb, 'Mau_Import_DVHC_Chuan_6_Cot.xlsx');
+    void exportSheetsToXlsx(
+      [
+        { name: 'DVHC', rows: templateRows },
+        { name: 'HuongDan', rows: guideRows },
+      ],
+      'Mau_Import_DVHC_Chuan_6_Cot.xlsx'
+    );
     showToast?.('Đã tải file Excel mẫu ĐVHC chuẩn 6 cột.');
   };
 
@@ -311,15 +302,13 @@ export const AdminCatalogsModule: React.FC<AdminCatalogsModuleProps> = ({ showTo
           },
         ];
 
-    const wsData = XLSX.utils.json_to_sheet(templateRows);
-    wsData['!cols'] = [{ wch: 18 }, { wch: 30 }, { wch: 12 }];
-    const wsGuide = XLSX.utils.json_to_sheet(guideRows);
-    wsGuide['!cols'] = [{ wch: 20 }, { wch: 20 }, { wch: 68 }];
-
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, wsData, sheetName);
-    XLSX.utils.book_append_sheet(wb, wsGuide, 'HuongDan');
-    XLSX.writeFile(wb, fileName);
+    void exportSheetsToXlsx(
+      [
+        { name: sheetName, rows: templateRows },
+        { name: 'HuongDan', rows: guideRows },
+      ],
+      fileName
+    );
     showToast?.(`Đã tải file Excel mẫu ${isEth ? 'Dân tộc' : 'Tôn giáo'}.`);
   };
 
@@ -333,16 +322,7 @@ export const AdminCatalogsModule: React.FC<AdminCatalogsModuleProps> = ({ showTo
 
       const parsed = isCsv
         ? parseDvhcBytes(new Uint8Array(buf))
-        : (() => {
-            const wb = XLSX.read(buf);
-            const sheet = wb.Sheets[wb.SheetNames[0]];
-            // raw: false preserves exact cell text (including leading zeros formatted as text)
-            const json: Record<string, unknown>[] = XLSX.utils.sheet_to_json(sheet, {
-              raw: false,
-              defval: '',
-            });
-            return parseDvhcSheetRows(json);
-          })();
+        : parseDvhcSheetRows(await readSpreadsheetToJson(buf, { raw: false, defval: '' }));
 
       if (parsed.records.length === 0) {
         const firstErr = parsed.errors[0]?.message || 'File không có dòng dữ liệu hợp lệ nào.';
@@ -417,15 +397,7 @@ export const AdminCatalogsModule: React.FC<AdminCatalogsModuleProps> = ({ showTo
         const isCsv = file.name.toLowerCase().endsWith('.csv');
         const parsed = isCsv
           ? parseEthnicityBytes(new Uint8Array(buf))
-          : (() => {
-              const wb = XLSX.read(buf);
-              const sheet = wb.Sheets[wb.SheetNames[0]];
-              const json: Record<string, unknown>[] = XLSX.utils.sheet_to_json(sheet, {
-                raw: false,
-                defval: '',
-              });
-              return parseEthnicitySheetRows(json);
-            })();
+          : parseEthnicitySheetRows(await readSpreadsheetToJson(buf, { raw: false, defval: '' }));
 
         if (parsed.records.length === 0) {
           setError(parsed.errors[0]?.message || 'File danh mục dân tộc không có dòng dữ liệu hợp lệ.');
@@ -454,15 +426,7 @@ export const AdminCatalogsModule: React.FC<AdminCatalogsModuleProps> = ({ showTo
       const isCsv = file.name.toLowerCase().endsWith('.csv');
       const parsed = isCsv
         ? parseReligionBytes(new Uint8Array(buf))
-        : (() => {
-            const wb = XLSX.read(buf);
-            const sheet = wb.Sheets[wb.SheetNames[0]];
-            const json: Record<string, unknown>[] = XLSX.utils.sheet_to_json(sheet, {
-              raw: false,
-              defval: '',
-            });
-            return parseReligionSheetRows(json);
-          })();
+        : parseReligionSheetRows(await readSpreadsheetToJson(buf, { raw: false, defval: '' }));
 
       if (parsed.records.length === 0) {
         setError(parsed.errors[0]?.message || 'File danh mục tôn giáo không có dòng dữ liệu hợp lệ.');

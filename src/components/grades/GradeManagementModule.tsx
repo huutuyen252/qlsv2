@@ -19,7 +19,7 @@ import {
   Trash2,
   Plus,
 } from 'lucide-react';
-import * as XLSX from 'xlsx';
+import { exportSheetsToXlsx, readSpreadsheetToJson } from '../../utils/spreadsheetUtils';
 import {
   ConfirmDialog,
   DataToolbar,
@@ -296,10 +296,7 @@ export const GradeManagementModule: React.FC<GradeManagementModuleProps> = ({
       'Điểm Chữ': g.diemChu,
       'Trạng Thái': g.trangThai === 'PASSED' || (g.diemTongKet10 || 0) >= 4.0 ? 'Đạt' : 'Chưa đạt',
     }));
-    const worksheet = XLSX.utils.json_to_sheet(exportData);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, 'BangDiem');
-    XLSX.writeFile(workbook, `BangDiem_SinhVien_${Date.now()}.xlsx`);
+    void exportSheetsToXlsx([{ name: 'BangDiem', rows: exportData }], `BangDiem_SinhVien_${Date.now()}.xlsx`);
   };
 
   const handleDownloadTemplate = () => {
@@ -317,10 +314,7 @@ export const GradeManagementModule: React.FC<GradeManagementModuleProps> = ({
         'diemCuoiKy',
       ],
     ];
-    const worksheet = XLSX.utils.aoa_to_sheet(headers);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, 'MauImportDiem');
-    XLSX.writeFile(workbook, 'Mau_Import_Diem_SinhVien.xlsx');
+    void exportSheetsToXlsx([{ name: 'MauImportDiem', aoa: headers }], 'Mau_Import_Diem_SinhVien.xlsx');
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -329,13 +323,10 @@ export const GradeManagementModule: React.FC<GradeManagementModuleProps> = ({
     setActionError(null);
     setImportStatus(null);
     const reader = new FileReader();
-    reader.onload = (evt) => {
+    reader.onload = async (evt) => {
       try {
-        const bstr = evt.target?.result;
-        const workbook = XLSX.read(bstr, { type: 'binary' });
-        const wsname = workbook.SheetNames[0];
-        const ws = workbook.Sheets[wsname];
-        const data = XLSX.utils.sheet_to_json(ws) as Record<string, unknown>[];
+        const buf = evt.target?.result as ArrayBuffer;
+        const data = await readSpreadsheetToJson<Record<string, unknown>>(buf);
         if (!data || data.length === 0) {
           setActionError('Tệp Excel không có dữ liệu hợp lệ.');
           return;
@@ -379,7 +370,7 @@ export const GradeManagementModule: React.FC<GradeManagementModuleProps> = ({
         setActionError('Lỗi đọc tệp Excel. Vui lòng kiểm tra định dạng đúng theo mẫu chuẩn.');
       }
     };
-    reader.readAsBinaryString(file);
+    reader.readAsArrayBuffer(file);
     e.target.value = '';
   };
 

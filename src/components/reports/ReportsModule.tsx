@@ -9,7 +9,7 @@
 // 6. BÁO CÁO NHANH CHO ADMIN: Chọn phạm vi -> Chọn loại -> Xem trước (Preview A4) -> In/Xuất Excel (.xlsx).
 
 import React, { useEffect, useState, useMemo, useRef } from 'react';
-import * as XLSX from 'xlsx';
+import { exportSheetsToXlsx } from '../../utils/spreadsheetUtils';
 import { apiService } from '../../services/apiService';
 import { triggerPrintWithFallback, downloadPrintableHtml } from '../../utils/printHelper';
 import { SPECIALIZED_FACULTIES } from '../../utils/classHelper';
@@ -861,10 +861,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
       }));
     }
 
-    const worksheet = XLSX.utils.json_to_sheet(exportData);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, 'BaoCao');
-    XLSX.writeFile(workbook, fileName);
+    void exportSheetsToXlsx([{ name: 'BaoCao', rows: exportData }], fileName);
   };
 
   const filteredClassMetrics = useMemo(() => {

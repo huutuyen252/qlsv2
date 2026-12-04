@@ -37,6 +37,7 @@ async function requestJson<T = any>(url: string, init?: RequestInit): Promise<{ 
   try {
     const res = await fetch(url, {
       ...init,
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
         ...getAuthHeaders(init?.headers),

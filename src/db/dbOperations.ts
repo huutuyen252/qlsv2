@@ -62,6 +62,9 @@ let memorySystemConfig: Record<string, any> = {
 };
 
 export function saveToDisk() {
+  if (dbModule.isProductionStrictDbMode()) {
+    return;
+  }
   try {
     const payload = {
       memoryUsers,
@@ -89,15 +92,15 @@ export function saveToDisk() {
 }
 
 export function loadFromDisk() {
+  if (dbModule.isProductionStrictDbMode()) {
+    return;
+  }
   try {
     if (fs.existsSync(DATA_STORE_PATH)) {
       const raw = fs.readFileSync(DATA_STORE_PATH, 'utf-8');
       const data = JSON.parse(raw);
       if (Array.isArray(data.memoryUsers) && data.memoryUsers.length > 0) {
-        memoryUsers = data.memoryUsers.map((u: any) => ({
-          ...u,
-          plainPassword: u.plainPassword || resolvePlainPassword(u),
-        }));
+        memoryUsers = data.memoryUsers.map(({ plainPassword: _plain, ...u }: any) => u);
       }
       if (Array.isArray(data.memorySinhVien)) {
         memorySinhVien = data.memorySinhVien;
@@ -169,6 +172,51 @@ export async function ensureDatabaseSchema() {
   try {
     const client = await pool.connect();
     try {
+      const requiredTables = [
+        'users',
+        'sinh_vien',
+        'mon_hoc',
+        'diem',
+        'ren_luyen',
+        'thoi_khoa_bieu',
+        'thi_lai_hoc_lai',
+        'nam_hoc',
+        'hoc_ky',
+        'lop',
+        'diem_danh',
+        'thong_bao_kiem_tra',
+        'nghi_le',
+        'audit_logs',
+        'id_mapping',
+        'migration_conflict_log',
+      ];
+      const checkRes = await client.query(
+        `SELECT
+           has_schema_privilege(current_user, 'public', 'CREATE') AS can_create,
+           (
+             SELECT COUNT(*)::int
+             FROM information_schema.tables
+             WHERE table_schema = 'public' AND table_name = ANY($1)
+           ) AS existing_count`,
+        [requiredTables]
+      );
+      const { can_create: canCreate, existing_count: existingCount } = (checkRes.rows[0] as {
+        can_create: boolean;
+        existing_count: number;
+      }) || {
+        can_create: false,
+        existing_count: 0,
+      };
+      if (existingCount === requiredTables.length) {
+        console.log('[DB] PostgreSQL core schema verified (all required tables present).');
+        return;
+      }
+      if (!canCreate) {
+        console.warn(
+          `[DB] Core schema check: ${existingCount}/${requiredTables.length} tables present; skipping runtime DDL because current DB role has no CREATE privilege on schema public.`
+        );
+        return;
+      }
       await client.query(`
         CREATE TABLE IF NOT EXISTS "users" (
           "id" text PRIMARY KEY NOT NULL,

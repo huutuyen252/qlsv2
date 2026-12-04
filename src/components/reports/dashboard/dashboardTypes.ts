@@ -61,7 +61,7 @@ export function formatThuLabel(thu?: number): string {
   return `Thứ ${thu}`;
 }
 
-export function parseDateSafe(input?: string | null): Date | null {
+function parseDateSafe(input?: string | null): Date | null {
   if (!input) return null;
   const trimmed = input.trim();
   if (!trimmed) return null;
@@ -84,7 +84,7 @@ export function parseDateSafe(input?: string | null): Date | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
-export function getDateRangeBounds(
+function getDateRangeBounds(
   preset: GlobalTimePreset,
   customStart?: string,
   customEnd?: string,

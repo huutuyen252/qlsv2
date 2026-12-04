@@ -35,22 +35,18 @@ class ClientDataSyncService {
 
   connect(): void {
     if (typeof window === 'undefined' || !window.EventSource) return;
-    const token = getAuthToken();
-    if (!token) return;
-
     this.active = true;
-    this.openStream(token);
+    this.openStream();
   }
 
-  private openStream(token: string): void {
+  private openStream(): void {
     if (!this.active) return;
     if (this.eventSource) {
       this.eventSource.close();
       this.eventSource = null;
     }
 
-    const url = `/api/sync/events?token=${encodeURIComponent(token)}`;
-    const es = new EventSource(url);
+    const es = new EventSource('/api/sync/events', { withCredentials: true });
     this.eventSource = es;
 
     es.onopen = () => {
@@ -92,19 +88,12 @@ class ClientDataSyncService {
       }
       if (!this.active) return;
 
-      const latestToken = getAuthToken();
-      if (!latestToken) {
-        this.disconnect();
-        return;
-      }
-
       const delay = Math.min(30000, 1000 * Math.pow(2, this.reconnectAttempt));
       this.reconnectAttempt += 1;
       if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
       this.reconnectTimer = setTimeout(() => {
-        const refreshedToken = getAuthToken();
-        if (this.active && refreshedToken) {
-          this.openStream(refreshedToken);
+        if (this.active) {
+          this.openStream();
         }
       }, delay);
     };

@@ -73,20 +73,6 @@ export function isSameClass(lopA: string | undefined | null, lopB: string | unde
   return normalizeClassName(lopA).toLowerCase() === normalizeClassName(lopB).toLowerCase();
 }
 
-/**
- * Returns a deduplicated list of real class names strictly from student records.
- * Never injects hardcoded classes or cohorts.
- */
-export function getUniqueClassesFromStudents(students: { lop?: string }[]): string[] {
-  const set = new Set<string>();
-  students.forEach((s) => {
-    if (s.lop) {
-      const norm = normalizeClassName(s.lop);
-      if (norm) set.add(norm);
-    }
-  });
-  return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
-}
 
 /**
  * Returns the major associated with a class name, if identifiable from the 2 specialized faculties.

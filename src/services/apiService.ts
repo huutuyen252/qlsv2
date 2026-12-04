@@ -1,32 +1,49 @@
 import { User, SinhVien, Diem, RenLuyen, ThoiKhoaBieu, ThiLaiHocLai, GpaSummary, HocKy, NamHoc, Lop, DiemDanh, ThongBaoKiemTra, MonHoc, NghiLe } from '../types';
 const API_BASE = '/api';
-const AUTH_TOKEN_KEY = 'app_auth_token';
 
-export const getAuthToken = (): string | null => {
+// In-memory only auth & CSRF tokens (zero auth tokens stored in localStorage/sessionStorage)
+let inMemoryAuthToken: string | null = null;
+let inMemoryCsrfToken: string | null = null;
+
+export const getCsrfToken = (): string | null => {
+  if (inMemoryCsrfToken) return inMemoryCsrfToken;
+  if (typeof document === 'undefined') return null;
   try {
-    return localStorage.getItem(AUTH_TOKEN_KEY);
+    const match = document.cookie.match(/(?:^|;\s*)tdnu_csrf=([^;]+)/);
+    return match ? decodeURIComponent(match[1]) : null;
   } catch {
     return null;
   }
 };
 
+export const getAuthToken = (): string | null => inMemoryAuthToken;
+
 export const setAuthToken = (token: string | null): void => {
+  inMemoryAuthToken = token || null;
   try {
-    if (token) {
-      localStorage.setItem(AUTH_TOKEN_KEY, token);
-    } else {
-      localStorage.removeItem(AUTH_TOKEN_KEY);
-    }
+    // Purge any legacy localStorage token left from earlier versions
+    localStorage.removeItem('app_auth_token');
   } catch {
     // ignore storage error
   }
 };
 
-export const clearAuthToken = (): void => setAuthToken(null);
+export const clearAuthToken = (): void => {
+  inMemoryAuthToken = null;
+  inMemoryCsrfToken = null;
+  try {
+    localStorage.removeItem('app_auth_token');
+  } catch {
+    // ignore storage error
+  }
+};
 
 export const getAuthHeaders = (extra?: HeadersInit): HeadersInit => {
   const token = getAuthToken();
-  const headers: Record<string, string> = {};
+  const csrf = getCsrfToken();
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'XMLHttpRequest',
+  };
   if (extra) {
     if (Array.isArray(extra)) {
       extra.forEach(([k, v]) => {
@@ -43,31 +60,47 @@ export const getAuthHeaders = (extra?: HeadersInit): HeadersInit => {
   if (token && !headers.Authorization) {
     headers.Authorization = `Bearer ${token}`;
   }
+  if (csrf && !headers['X-CSRF-Token']) {
+    headers['X-CSRF-Token'] = csrf;
+  }
   return headers;
 };
 
 const authFetch = (input: RequestInfo | URL, init: RequestInit = {}) => {
   return fetch(input, {
     ...init,
+    credentials: 'include',
     headers: getAuthHeaders(init.headers),
   });
 };
 
 export const apiService = {
-  async login(username: string, password: string): Promise<{ success: boolean; user?: User; accessToken?: string; message?: string }> {
+  async login(username: string, password: string): Promise<{ success: boolean; user?: User; accessToken?: string; csrfToken?: string; message?: string }> {
     try {
       const res = await fetch(`${API_BASE}/auth/login`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
         body: JSON.stringify({ username, password }),
       });
       const data = await res.json();
-      if (data?.success && data?.accessToken) {
-        setAuthToken(data.accessToken);
+      if (data?.success) {
+        if (data?.accessToken) setAuthToken(data.accessToken);
+        if (data?.csrfToken) inMemoryCsrfToken = data.csrfToken;
       }
       return data;
     } catch {
       return { success: false, message: 'Lỗi kết nối máy chủ API' };
+    }
+  },
+  async logout(): Promise<{ success: boolean; message?: string }> {
+    try {
+      const res = await authFetch(`${API_BASE}/auth/logout`, { method: 'POST' });
+      clearAuthToken();
+      return await res.json();
+    } catch {
+      clearAuthToken();
+      return { success: true };
     }
   },
   async register(userData: {

@@ -16,7 +16,7 @@ import {
   Table as TableIcon,
   FileSpreadsheet,
 } from 'lucide-react';
-import * as XLSX from 'xlsx';
+import { exportSheetsToXlsx, readSpreadsheetToJson } from '../../utils/spreadsheetUtils';
 import { exportSchoolExcelReport, formatViDateShort } from '../../utils/excelReportBuilder';
 import {
   PageHeader,
@@ -383,10 +383,7 @@ export const SubjectListModule: React.FC<SubjectListModuleProps> = ({
         'Loại Môn': 'Bắt buộc',
       },
     ];
-    const ws = XLSX.utils.json_to_sheet(templateData);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'MauMonHoc');
-    XLSX.writeFile(wb, 'Mau_Import_Mon_Hoc_TDNU.xlsx');
+    void exportSheetsToXlsx([{ name: 'MauMonHoc', rows: templateData }], 'Mau_Import_Mon_Hoc_TDNU.xlsx');
     showToast('Đã tải xuống file mẫu Excel.');
   };
 
@@ -436,11 +433,8 @@ export const SubjectListModule: React.FC<SubjectListModuleProps> = ({
     const reader = new FileReader();
     reader.onload = async (evt) => {
       try {
-        const bstr = evt.target?.result;
-        const wb = XLSX.read(bstr, { type: 'binary' });
-        const wsname = wb.SheetNames[0];
-        const ws = wb.Sheets[wsname];
-        const data: any[] = XLSX.utils.sheet_to_json(ws);
+        const buf = evt.target?.result as ArrayBuffer;
+        const data: any[] = await readSpreadsheetToJson(buf);
 
         if (!data || data.length === 0) {
           showToast('File Excel không có dữ liệu.');
@@ -514,7 +508,7 @@ export const SubjectListModule: React.FC<SubjectListModuleProps> = ({
         showToast('Lỗi khi đọc file Excel. Vui lòng kiểm tra định dạng file.');
       }
     };
-    reader.readAsBinaryString(file);
+    reader.readAsArrayBuffer(file);
     e.target.value = '';
   };
 

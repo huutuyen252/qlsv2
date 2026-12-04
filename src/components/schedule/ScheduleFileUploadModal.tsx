@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useId } from 'react';
 import { Upload, FileSpreadsheet, Check, X, CheckCircle2, RefreshCw, Download } from 'lucide-react';
 import { apiService } from '../../services/apiService';
-import * as XLSX from 'xlsx';
+import { exportSheetsToXlsx, readSpreadsheetToAoa } from '../../utils/spreadsheetUtils';
 import { ErrorBanner } from '../common';
 
 interface ScheduleFileUploadModalProps {
@@ -82,10 +82,7 @@ export const ScheduleFileUploadModal: React.FC<ScheduleFileUploadModalProps> = (
         'Đến tuần': '',
       },
     ];
-    const worksheet = XLSX.utils.json_to_sheet(templateHeaders);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, 'ThoiKhoaBieu');
-    XLSX.writeFile(workbook, 'Mau_Nhap_ThoiKhoaBieu.xlsx');
+    void exportSheetsToXlsx([{ name: 'ThoiKhoaBieu', rows: templateHeaders }], 'Mau_Nhap_ThoiKhoaBieu.xlsx');
     showToast('Đã tải xuống tệp mẫu Excel (Mau_Nhap_ThoiKhoaBieu.xlsx)');
   };
 
@@ -102,13 +99,10 @@ export const ScheduleFileUploadModal: React.FC<ScheduleFileUploadModalProps> = (
     setIsParsing(true);
     setParseError(null);
     const reader = new FileReader();
-    reader.onload = (e) => {
+    reader.onload = async (e) => {
       try {
         const data = new Uint8Array(e.target?.result as ArrayBuffer);
-        const workbook = XLSX.read(data, { type: 'array' });
-        const firstSheetName = workbook.SheetNames[0];
-        const worksheet = workbook.Sheets[firstSheetName];
-        const rawJson: any[] = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
+        const rawJson: any[] = await readSpreadsheetToAoa(data);
         const items: ParsedScheduleItem[] = [];
         rawJson.forEach((row, idx) => {
           if (idx === 0) return;

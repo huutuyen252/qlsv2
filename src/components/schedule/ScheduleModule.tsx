@@ -48,7 +48,7 @@ import {
   RotateCw,
   CheckCircle2,
 } from 'lucide-react';
-import * as XLSX from 'xlsx';
+import { exportSheetsToXlsx, readSpreadsheetToJson } from '../../utils/spreadsheetUtils';
 import {
   ConfirmDialog,
   EmptyState,
@@ -88,7 +88,7 @@ interface ScheduleModuleProps {
   onRetryLoad?: () => void;
 }
 
-export const getMondayOfDate = (d: Date): Date => {
+const getMondayOfDate = (d: Date): Date => {
   const date = new Date(d.getFullYear(), d.getMonth(), d.getDate());
   const day = date.getDay();
   const diff = day === 0 ? -6 : 1 - day;
@@ -97,14 +97,14 @@ export const getMondayOfDate = (d: Date): Date => {
   return date;
 };
 
-export const formatDateToISO = (d: Date): string => {
+const formatDateToISO = (d: Date): string => {
   const year = d.getFullYear();
   const month = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
 };
 
-export const getSemesterDefaultStartDate = (semester: string, academicYear: string): Date => {
+const getSemesterDefaultStartDate = (semester: string, academicYear: string): Date => {
   const yearMatch = academicYear ? academicYear.match(/(\d{4})/) : null;
   const baseYear = yearMatch ? parseInt(yearMatch[1], 10) : new Date().getFullYear();
 
@@ -1213,10 +1213,7 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
         'Danh sách tuần': '',
       },
     ];
-    const worksheet = XLSX.utils.json_to_sheet(templateHeaders);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, 'ThoiKhoaBieu');
-    XLSX.writeFile(workbook, 'Mau_Import_ThoiKhoaBieu.xlsx');
+    void exportSheetsToXlsx([{ name: 'ThoiKhoaBieu', rows: templateHeaders }], 'Mau_Import_ThoiKhoaBieu.xlsx');
     showModuleToast('Đã tải xuống tệp mẫu Excel (Mau_Import_ThoiKhoaBieu.xlsx).');
   };
 
@@ -1264,13 +1261,10 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
     if (!file) return;
     setImportFile(file);
     const reader = new FileReader();
-    reader.onload = (evt) => {
+    reader.onload = async (evt) => {
       try {
-        const bstr = evt.target?.result;
-        const workbook = XLSX.read(bstr, { type: 'binary' });
-        const sheetName = workbook.SheetNames[0];
-        const worksheet = workbook.Sheets[sheetName];
-        const rawJson: any[] = XLSX.utils.sheet_to_json(worksheet, { defval: '' });
+        const buf = evt.target?.result as ArrayBuffer;
+        const rawJson: any[] = await readSpreadsheetToJson(buf, { defval: '' });
         if (!rawJson || rawJson.length === 0) {
           setImportError('Tệp Excel rỗng hoặc không có dữ liệu.');
           setImportedDataPreview([]);
@@ -1374,7 +1368,7 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
         setImportedDataPreview([]);
       }
     };
-    reader.readAsBinaryString(file);
+    reader.readAsArrayBuffer(file);
   };
 
   const handleExecuteImportExcel = async () => {

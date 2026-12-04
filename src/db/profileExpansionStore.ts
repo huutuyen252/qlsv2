@@ -103,6 +103,9 @@ const emptyStore = (): ExpansionStoreData => ({
 let memoryStore: ExpansionStoreData = emptyStore();
 
 function loadExpansionFromDisk() {
+  if (dbModule.isProductionStrictDbMode()) {
+    return;
+  }
   try {
     if (fs.existsSync(EXPANSION_STORE_PATH)) {
       const raw = fs.readFileSync(EXPANSION_STORE_PATH, 'utf-8');
@@ -118,6 +121,9 @@ function loadExpansionFromDisk() {
 }
 
 function saveExpansionToDisk() {
+  if (dbModule.isProductionStrictDbMode()) {
+    return;
+  }
   try {
     fs.writeFileSync(EXPANSION_STORE_PATH, JSON.stringify(memoryStore, null, 2), 'utf-8');
   } catch (err) {
@@ -171,6 +177,20 @@ const SYSTEM_ORGANIZATIONS: Record<'DOAN_TNCS' | 'DANG_CSVN', OrganizationCatalo
 
 export async function ensureProfileExpansionSchema(): Promise<void> {
   if (pool) {
+    const requiredProfileTables = [
+      'administrative_units',
+      'administrative_unit_history',
+      'student_addresses',
+      'ethnicities',
+      'religions',
+      'student_demographics',
+      'relationship_types',
+      'student_family_profiles',
+      'student_family_members',
+      'family_member_contacts',
+      'organizations',
+      'student_organization_memberships',
+    ];
     const migrationFiles = [
       '06_profile_expansion.sql',
       '11_profile_inline_indexes.sql',
@@ -179,11 +199,30 @@ export async function ensureProfileExpansionSchema(): Promise<void> {
     ];
     const client = await pool.connect();
     try {
-      for (const fileName of migrationFiles) {
-        const migrationPath = path.join(process.cwd(), 'scripts', 'migration', fileName);
-        if (!fs.existsSync(migrationPath)) continue;
-        const sqlContent = fs.readFileSync(migrationPath, 'utf-8');
-        await client.query(sqlContent);
+      const checkRes = await client.query(
+        `SELECT
+           has_schema_privilege(current_user, 'public', 'CREATE') AS can_create,
+           (
+             SELECT COUNT(*)::int
+             FROM information_schema.tables
+             WHERE table_schema = 'public' AND table_name = ANY($1)
+           ) AS existing_count`,
+        [requiredProfileTables]
+      );
+      const { can_create: canCreate, existing_count: existingCount } = (checkRes.rows[0] as {
+        can_create: boolean;
+        existing_count: number;
+      }) || {
+        can_create: false,
+        existing_count: 0,
+      };
+      if (existingCount < requiredProfileTables.length && canCreate) {
+        for (const fileName of migrationFiles) {
+          const migrationPath = path.join(process.cwd(), 'scripts', 'migration', fileName);
+          if (!fs.existsSync(migrationPath)) continue;
+          const sqlContent = fs.readFileSync(migrationPath, 'utf-8');
+          await client.query(sqlContent);
+        }
       }
 
       // Ensure fixed structural enum rows exist so FK constraints remain valid without admin catalog setup

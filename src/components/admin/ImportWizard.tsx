@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import * as XLSX from 'xlsx';
+import { readSpreadsheetToAoa } from '../../utils/spreadsheetUtils';
 import {
   UploadCloud,
   FileSpreadsheet,
@@ -119,14 +119,10 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({ onSuccess, showToast
     setFileName(file.name);
     const reader = new FileReader();
 
-    reader.onload = (evt) => {
+    reader.onload = async (evt) => {
       try {
         const data = new Uint8Array(evt.target?.result as ArrayBuffer);
-        const workbook = XLSX.read(data, { type: 'array' });
-        const firstSheetName = workbook.SheetNames[0];
-        const worksheet = workbook.Sheets[firstSheetName];
-
-        const jsonData = XLSX.utils.sheet_to_json<Record<string, any>>(worksheet, { header: 1 });
+        const jsonData = (await readSpreadsheetToAoa(data)) as any[];
         if (jsonData.length < 2) {
           showToast('File Excel không có dữ liệu hợp lệ!');
           return;

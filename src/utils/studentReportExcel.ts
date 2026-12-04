@@ -1,6 +1,5 @@
 import { StudentBuilderRow } from '../types';
 import {
-  buildSchoolExcelWorkbook,
   exportSchoolExcelReport,
   formatViDateShort,
   SchoolExcelColumn,
@@ -160,16 +159,6 @@ export function createStudentExcelReportConfig(
       rightNote: '(Ký, ghi rõ họ tên và đóng dấu)',
     },
   };
-}
-
-/**
- * Builds the ExcelJS workbook for student / Đoàn viên / Đảng viên reports (for export or testing).
- */
-export async function buildStudentReportWorkbook(
-  rows: StudentBuilderRow[],
-  options: StudentExcelReportOptions
-) {
-  return buildSchoolExcelWorkbook(createStudentExcelReportConfig(rows, options));
 }
 
 /**

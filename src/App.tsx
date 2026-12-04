@@ -47,28 +47,21 @@ export default function App() {
   // Initial route resolution from window.location.pathname
   const initialRoute = typeof window !== 'undefined' ? parseRouteFromPath(window.location.pathname) : { view: 'dashboard' };
 
-  // Restore current user and last active timestamp (10 min timeout)
+  // Restore cached user display profile and verify live HttpOnly cookie session via /api/auth/me
   const [currentUser, setCurrentUser] = useState<User | null>(() => {
     try {
-      if (!getAuthToken()) {
-        localStorage.removeItem('app_current_user');
-        localStorage.removeItem('app_last_activity_time');
-        return null;
-      }
       const savedUserStr = localStorage.getItem('app_current_user');
       const savedActivityStr = localStorage.getItem('app_last_activity_time');
       if (savedUserStr && savedActivityStr) {
         const lastActivity = parseInt(savedActivityStr, 10);
         const now = Date.now();
         const TEN_MINUTES_MS = 10 * 60 * 1000;
-        // If inactive for more than 10 minutes, expire session
         if (now - lastActivity > TEN_MINUTES_MS) {
           localStorage.removeItem('app_current_user');
           localStorage.removeItem('app_last_activity_time');
           clearAuthToken();
           return null;
         }
-        // Valid session, refresh activity timestamp
         localStorage.setItem('app_last_activity_time', String(now));
         return JSON.parse(savedUserStr);
       } else if (savedUserStr) {
@@ -80,6 +73,23 @@ export default function App() {
     }
     return null;
   });
+
+  // Verify HttpOnly cookie session with server on initial load
+  useEffect(() => {
+    let active = true;
+    apiService.getMe().then((res) => {
+      if (!active) return;
+      if (res?.success && res.data) {
+        setCurrentUser(res.data);
+      } else {
+        clearAuthToken();
+        setCurrentUser(null);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Restore current view on F5 / reload or direct URL route
   const [currentView, setCurrentView] = useState<string>(() => {
@@ -231,6 +241,8 @@ export default function App() {
         const lastActivity = parseInt(savedActivityStr, 10);
         const diff = Date.now() - lastActivity;
         if (diff >= TEN_MINUTES_MS) {
+          clientSyncService.disconnect();
+          void apiService.logout();
           setCurrentUser(null);
           localStorage.removeItem('app_current_user');
           localStorage.removeItem('app_last_activity_time');
@@ -254,7 +266,7 @@ export default function App() {
 
   const handleLogout = () => {
     clientSyncService.disconnect();
-    clearAuthToken();
+    void apiService.logout();
     setCurrentUser(null);
     localStorage.removeItem('app_current_user');
     localStorage.removeItem('app_last_activity_time');

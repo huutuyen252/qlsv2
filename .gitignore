@@ -6,3 +6,10 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Local development storage snapshots (runtime cache; authoritative data lives in Cloud SQL)
+.app_data_storage.json
+.profile_expansion_storage.json
+.training_point_storage.json
+.backup_*.json
+

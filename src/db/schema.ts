@@ -1,4 +1,5 @@
-import { pgTable, text, integer, doublePrecision, boolean, jsonb, timestamp } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import { pgTable, text, integer, doublePrecision, boolean, jsonb, timestamp, index, uniqueIndex, AnyPgColumn } from 'drizzle-orm/pg-core';
 export const users = pgTable('users', {
   id: text('id').primaryKey(),
   username: text('username').notNull().unique(),
@@ -226,6 +227,10 @@ export const migrationConflictLog = pgTable('migration_conflict_log', {
   expectedReference: text('expected_reference'),
   notes: text('notes'),
   createdAt: text('created_at'),
+  resolutionStatus: text('resolution_status').notNull().default('OPEN'),
+  resolvedBy: text('resolved_by'),
+  resolvedAt: text('resolved_at'),
+  resolutionNote: text('resolution_note'),
 });
 
 // ==================== PHASE 2: PROFILE EXPANSION TABLES ====================
@@ -463,6 +468,398 @@ export const savedFilterPresets = pgTable('saved_filter_presets', {
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 });
+
+// ==================== PHASE 3 RECONCILED CLOUD SQL TABLES ====================
+
+export const systemConfig = pgTable('system_config', {
+  configKey: text('config_key').primaryKey(),
+  configJson: jsonb('config_json').notNull().default({}),
+  version: integer('version').notNull().default(1),
+  updatedBy: text('updated_by'),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const courseSections = pgTable(
+  'course_sections',
+  {
+    id: text('id').primaryKey(),
+    sectionCode: text('section_code').notNull(),
+    sectionName: text('section_name'),
+    maMH: text('ma_mh')
+      .notNull()
+      .references(() => monHoc.maMH, { onUpdate: 'cascade', onDelete: 'restrict' }),
+    hocKyId: text('hoc_ky_id')
+      .notNull()
+      .references(() => hocKy.hocKyID, { onUpdate: 'cascade', onDelete: 'restrict' }),
+    lopId: text('lop_id').references(() => lop.lopID, { onUpdate: 'cascade', onDelete: 'set null' }),
+    lecturerId: text('lecturer_id').references(() => users.id, { onUpdate: 'cascade', onDelete: 'restrict' }),
+    sectionType: text('section_type').notNull().default('REGULAR'),
+    status: text('status').notNull().default('DRAFT'),
+    maxCapacity: integer('max_capacity').notNull().default(60),
+    minCapacity: integer('min_capacity').notNull().default(1),
+    startDate: text('start_date'),
+    endDate: text('end_date'),
+    notes: text('notes'),
+    createdBy: text('created_by').notNull(),
+    updatedBy: text('updated_by').notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [
+    index('idx_course_sections_hoc_ky').on(t.hocKyId),
+    index('idx_course_sections_lecturer').on(t.lecturerId),
+    index('idx_course_sections_lop').on(t.lopId),
+    index('idx_course_sections_ma_mh').on(t.maMH),
+    index('idx_course_sections_status').on(t.status),
+    index('idx_course_sections_type').on(t.sectionType),
+    uniqueIndex('uq_course_sections_hocky_code').on(t.hocKyId, t.sectionCode),
+  ],
+);
+
+export const enrollments = pgTable(
+  'enrollments',
+  {
+    id: text('id').primaryKey(),
+    courseSectionId: text('course_section_id')
+      .notNull()
+      .references(() => courseSections.id, { onUpdate: 'cascade', onDelete: 'restrict' }),
+    maSV: text('ma_sv')
+      .notNull()
+      .references(() => sinhVien.maSV, { onUpdate: 'cascade', onDelete: 'restrict' }),
+    enrollmentStatus: text('enrollment_status').notNull().default('PENDING'),
+    registrationType: text('registration_type').notNull().default('REGULAR'),
+    attemptNumber: integer('attempt_number').notNull().default(1),
+    previousEnrollmentId: text('previous_enrollment_id').references((): AnyPgColumn => enrollments.id, {
+      onUpdate: 'cascade',
+      onDelete: 'set null',
+    }),
+    registrationSource: text('registration_source').notNull().default('ADMIN_ASSIGN'),
+    registrationDate: text('registration_date').notNull(),
+    enrolledAt: text('enrolled_at'),
+    enrolledBy: text('enrolled_by').references(() => users.id, { onUpdate: 'cascade', onDelete: 'set null' }),
+    droppedAt: text('dropped_at'),
+    droppedBy: text('dropped_by').references(() => users.id, { onUpdate: 'cascade', onDelete: 'set null' }),
+    dropReason: text('drop_reason'),
+    completedAt: text('completed_at'),
+    notes: text('notes'),
+    createdBy: text('created_by').notNull(),
+    updatedBy: text('updated_by').notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [
+    index('idx_enrollments_prev').on(t.previousEnrollmentId),
+    index('idx_enrollments_reg_type').on(t.registrationType),
+    index('idx_enrollments_section_status').on(t.courseSectionId, t.enrollmentStatus),
+    index('idx_enrollments_student_status').on(t.maSV, t.enrollmentStatus),
+    uniqueIndex('uq_enrollments_active_section_student')
+      .on(t.courseSectionId, t.maSV)
+      .where(sql`${t.enrollmentStatus} <> ALL (ARRAY['DROPPED'::text, 'REJECTED'::text])`),
+  ],
+);
+
+export const grades = pgTable(
+  'grades',
+  {
+    id: text('id').primaryKey(),
+    enrollmentId: text('enrollment_id')
+      .notNull()
+      .references(() => enrollments.id, { onUpdate: 'cascade', onDelete: 'restrict' }),
+    diemChuyenCan: doublePrecision('diem_chuyen_can'),
+    diemGiuaKy: doublePrecision('diem_giua_ky'),
+    diemCuoiKy: doublePrecision('diem_cuoi_ky'),
+    weightCc: doublePrecision('weight_cc').notNull().default(0.1),
+    weightGk: doublePrecision('weight_gk').notNull().default(0.3),
+    weightCk: doublePrecision('weight_ck').notNull().default(0.6),
+    diemTongKet10: doublePrecision('diem_tong_ket_10'),
+    diemThang4: doublePrecision('diem_thang_4'),
+    diemChu: text('diem_chu'),
+    isDatn: boolean('is_datn').notNull().default(false),
+    excludeFromGpa: boolean('exclude_from_gpa').notNull().default(false),
+    resultStatus: text('result_status').notNull().default('PENDING'),
+    gradeStatus: text('grade_status').notNull().default('DRAFT'),
+    notes: text('notes'),
+    enteredBy: text('entered_by').references(() => users.id, { onUpdate: 'cascade', onDelete: 'set null' }),
+    submittedBy: text('submitted_by').references(() => users.id, { onUpdate: 'cascade', onDelete: 'set null' }),
+    submittedAt: text('submitted_at'),
+    finalizedBy: text('finalized_by').references(() => users.id, { onUpdate: 'cascade', onDelete: 'restrict' }),
+    finalizedAt: text('finalized_at'),
+    amendmentCount: integer('amendment_count').notNull().default(0),
+    lastAmendedBy: text('last_amended_by').references(() => users.id, { onUpdate: 'cascade', onDelete: 'set null' }),
+    lastAmendedAt: text('last_amended_at'),
+    lastAmendmentReason: text('last_amendment_reason'),
+    createdBy: text('created_by').notNull(),
+    updatedBy: text('updated_by').notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [
+    index('idx_grades_finalized_at').on(t.finalizedAt),
+    index('idx_grades_gpa_eligible')
+      .on(t.enrollmentId)
+      .where(sql`(${t.gradeStatus} = 'FINALIZED'::text) AND (${t.excludeFromGpa} = false)`),
+    index('idx_grades_result_status').on(t.resultStatus),
+    index('idx_grades_status').on(t.gradeStatus),
+    uniqueIndex('uq_grades_enrollment_id').on(t.enrollmentId),
+  ],
+);
+
+export const attendanceSessions = pgTable(
+  'attendance_sessions',
+  {
+    id: text('id').primaryKey(),
+    courseSectionId: text('course_section_id')
+      .notNull()
+      .references(() => courseSections.id, { onUpdate: 'cascade', onDelete: 'restrict' }),
+    sessionDate: text('session_date').notNull(),
+    sessionNumber: integer('session_number').notNull().default(1),
+    periodsCount: integer('periods_count').notNull().default(3),
+    topic: text('topic'),
+    room: text('room'),
+    sessionStatus: text('session_status').notNull().default('OPEN'),
+    takenBy: text('taken_by').references(() => users.id, { onUpdate: 'cascade', onDelete: 'set null' }),
+    lockedBy: text('locked_by').references(() => users.id, { onUpdate: 'cascade', onDelete: 'restrict' }),
+    lockedAt: text('locked_at'),
+    cancelledBy: text('cancelled_by').references(() => users.id, { onUpdate: 'cascade', onDelete: 'set null' }),
+    cancelledAt: text('cancelled_at'),
+    cancelReason: text('cancel_reason'),
+    reopenCount: integer('reopen_count').notNull().default(0),
+    lastReopenedBy: text('last_reopened_by').references(() => users.id, { onUpdate: 'cascade', onDelete: 'set null' }),
+    lastReopenedAt: text('last_reopened_at'),
+    lastReopenReason: text('last_reopen_reason'),
+    notes: text('notes'),
+    createdBy: text('created_by').notNull(),
+    updatedBy: text('updated_by').notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [
+    index('idx_att_sessions_date').on(t.sessionDate),
+    index('idx_att_sessions_section_date').on(t.courseSectionId, t.sessionDate),
+    index('idx_att_sessions_status').on(t.sessionStatus),
+    uniqueIndex('uq_att_sessions_active_slot')
+      .on(t.courseSectionId, t.sessionDate, t.sessionNumber)
+      .where(sql`${t.sessionStatus} <> 'CANCELLED'::text`),
+  ],
+);
+
+export const attendanceRecords = pgTable(
+  'attendance_records',
+  {
+    id: text('id').primaryKey(),
+    sessionId: text('session_id')
+      .notNull()
+      .references(() => attendanceSessions.id, { onUpdate: 'cascade', onDelete: 'restrict' }),
+    enrollmentId: text('enrollment_id')
+      .notNull()
+      .references(() => enrollments.id, { onUpdate: 'cascade', onDelete: 'restrict' }),
+    attendanceStatus: text('attendance_status').notNull(),
+    missedPeriods: integer('missed_periods').notNull().default(0),
+    lateMinutes: integer('late_minutes').notNull().default(0),
+    excuseReason: text('excuse_reason'),
+    notes: text('notes'),
+    markedBy: text('marked_by').references(() => users.id, { onUpdate: 'cascade', onDelete: 'set null' }),
+    markedAt: text('marked_at').notNull(),
+    createdBy: text('created_by').notNull(),
+    updatedBy: text('updated_by').notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [
+    index('idx_att_records_enrollment').on(t.enrollmentId),
+    index('idx_att_records_session_status').on(t.sessionId, t.attendanceStatus),
+    index('idx_att_records_status').on(t.attendanceStatus),
+    uniqueIndex('uq_att_records_session_enrollment').on(t.sessionId, t.enrollmentId),
+  ],
+);
+
+export const academicInterventions = pgTable(
+  'academic_interventions',
+  {
+    id: text('id').primaryKey(),
+    interventionCode: text('intervention_code').notNull().unique(),
+    maSV: text('ma_sv').notNull(),
+    hoTen: text('ho_ten').notNull(),
+    lop: text('lop').notNull().default(''),
+    khoa: text('khoa').notNull().default(''),
+    facultyKey: text('faculty_key').notNull().default(''),
+    nganh: text('nganh').notNull().default(''),
+    riskAssessmentRef: text('risk_assessment_ref').notNull(),
+    evaluationFingerprint: text('evaluation_fingerprint').notNull(),
+    policyVersion: integer('policy_version').notNull(),
+    policyHash: text('policy_hash').notNull(),
+    riskTierSnapshot: text('risk_tier_snapshot').notNull(),
+    riskScoreSnapshot: doublePrecision('risk_score_snapshot').notNull(),
+    triggeredRulesJson: jsonb('triggered_rules_json').notNull().default([]),
+    evidenceSnapshotJson: jsonb('evidence_snapshot_json').notNull().default([]),
+    hocKyId: text('hoc_ky_id'),
+    namHocId: text('nam_hoc_id'),
+    courseSectionId: text('course_section_id'),
+    sectionCode: text('section_code'),
+    interventionType: text('intervention_type').notNull(),
+    status: text('status').notNull(),
+    summary: text('summary').notNull(),
+    actionPlan: text('action_plan').notNull().default(''),
+    assignedLecturerId: text('assigned_lecturer_id'),
+    assignedLecturerName: text('assigned_lecturer_name'),
+    assignedAdvisorId: text('assigned_advisor_id'),
+    assignedAdvisorName: text('assigned_advisor_name'),
+    escalatedToFaculty: boolean('escalated_to_faculty').notNull().default(false),
+    escalatedAt: timestamp('escalated_at', { withTimezone: true }),
+    escalatedBy: text('escalated_by'),
+    escalationReason: text('escalation_reason'),
+    outcomeStatus: text('outcome_status').notNull().default('PENDING'),
+    outcomeSummary: text('outcome_summary').notNull().default(''),
+    assessmentNature: text('assessment_nature').notNull().default('OBSERVED_FACTS_ONLY'),
+    advisoryOnly: boolean('advisory_only').notNull().default(true),
+    isDisciplinaryAction: boolean('is_disciplinary_action').notNull().default(false),
+    humanInTheLoop: boolean('human_in_the_loop').notNull().default(true),
+    createdBy: text('created_by').notNull(),
+    createdByName: text('created_by_name').notNull(),
+    createdByRole: text('created_by_role').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+  },
+  (t) => [
+    index('idx_interventions_advisor').on(t.assignedAdvisorId),
+    index('idx_interventions_created_at').on(t.createdAt),
+    index('idx_interventions_faculty_key').on(t.facultyKey),
+    index('idx_interventions_faculty_status_updated').on(t.facultyKey, t.status, t.updatedAt),
+    index('idx_interventions_fingerprint').on(t.evaluationFingerprint),
+    index('idx_interventions_lecturer').on(t.assignedLecturerId),
+    index('idx_interventions_ma_sv').on(t.maSV),
+    index('idx_interventions_status').on(t.status),
+  ],
+);
+
+export const academicInterventionNotes = pgTable(
+  'academic_intervention_notes',
+  {
+    id: text('id').primaryKey(),
+    interventionId: text('intervention_id')
+      .notNull()
+      .references(() => academicInterventions.id, { onDelete: 'cascade' }),
+    authorId: text('author_id').notNull(),
+    authorUsername: text('author_username').notNull(),
+    authorName: text('author_name').notNull(),
+    authorRole: text('author_role').notNull(),
+    noteType: text('note_type').notNull(),
+    content: text('content').notNull(),
+    visibleToStudent: boolean('visible_to_student').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('idx_intervention_notes_parent').on(t.interventionId, t.createdAt)],
+);
+
+export const academicInterventionAuditLogs = pgTable(
+  'academic_intervention_audit_logs',
+  {
+    id: text('id').primaryKey(),
+    interventionId: text('intervention_id')
+      .notNull()
+      .references(() => academicInterventions.id, { onDelete: 'cascade' }),
+    action: text('action').notNull(),
+    fromStatus: text('from_status'),
+    toStatus: text('to_status'),
+    actorId: text('actor_id').notNull(),
+    actorUsername: text('actor_username').notNull(),
+    actorName: text('actor_name').notNull(),
+    actorRole: text('actor_role').notNull(),
+    reason: text('reason').notNull(),
+    evaluationFingerprint: text('evaluation_fingerprint').notNull(),
+    metadataJson: jsonb('metadata_json').notNull().default({}),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('idx_intervention_audit_parent').on(t.interventionId, t.createdAt)],
+);
+
+export const academicCommunications = pgTable(
+  'academic_communications',
+  {
+    notificationId: text('notification_id').primaryKey(),
+    notificationCode: text('notification_code').notNull().unique(),
+    linkedRiskAssessmentId: text('linked_risk_assessment_id').notNull(),
+    linkedInterventionId: text('linked_intervention_id'),
+    linkedInterventionCode: text('linked_intervention_code'),
+    evaluationFingerprint: text('evaluation_fingerprint').notNull(),
+    policyVersion: integer('policy_version').notNull(),
+    policyHash: text('policy_hash').notNull(),
+    maSV: text('ma_sv').notNull(),
+    hoTen: text('ho_ten').notNull(),
+    lop: text('lop').notNull().default(''),
+    khoa: text('khoa').notNull().default(''),
+    facultyKey: text('faculty_key').notNull().default(''),
+    riskTierSnapshot: text('risk_tier_snapshot').notNull(),
+    riskScoreSnapshot: doublePrecision('risk_score_snapshot').notNull(),
+    triggeredRulesJson: jsonb('triggered_rules_json').notNull().default([]),
+    evidenceSnapshotJson: jsonb('evidence_snapshot_json').notNull().default([]),
+    communicationType: text('communication_type').notNull(),
+    objective: text('objective').notNull(),
+    channelsJson: jsonb('channels_json').notNull().default(['IN_APP']),
+    channelDispatchesJson: jsonb('channel_dispatches_json').notNull().default([]),
+    recipientUserId: text('recipient_user_id'),
+    recipientUsername: text('recipient_username'),
+    recipientName: text('recipient_name').notNull(),
+    recipientRole: text('recipient_role').notNull(),
+    subject: text('subject').notNull(),
+    messageBody: text('message_body').notNull(),
+    hocKyId: text('hoc_ky_id'),
+    namHocId: text('nam_hoc_id'),
+    deliveryStatus: text('delivery_status').notNull(),
+    deliveredAt: timestamp('delivered_at', { withTimezone: true }),
+    viewedAt: timestamp('viewed_at', { withTimezone: true }),
+    acknowledgedAt: timestamp('acknowledged_at', { withTimezone: true }),
+    acknowledgmentNote: text('acknowledgment_note'),
+    followUpReason: text('follow_up_reason'),
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+    closedBy: text('closed_by'),
+    assessmentNature: text('assessment_nature').notNull().default('OBSERVED_FACTS_ONLY'),
+    advisoryOnly: boolean('advisory_only').notNull().default(true),
+    humanInTheLoop: boolean('human_in_the_loop').notNull().default(true),
+    isDisciplinaryMessage: boolean('is_disciplinary_message').notNull().default(false),
+    createdBy: text('created_by').notNull(),
+    createdByUsername: text('created_by_username').notNull(),
+    createdByName: text('created_by_name').notNull(),
+    createdByRole: text('created_by_role').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('idx_comm_created_at').on(t.createdAt),
+    index('idx_comm_delivery_status').on(t.deliveryStatus),
+    index('idx_comm_faculty_key').on(t.facultyKey),
+    index('idx_comm_faculty_status_created').on(t.facultyKey, t.deliveryStatus, t.createdAt),
+    index('idx_comm_fingerprint').on(t.evaluationFingerprint),
+    index('idx_comm_intervention').on(t.linkedInterventionId),
+    index('idx_comm_ma_sv').on(t.maSV),
+    index('idx_comm_recipient_user').on(t.recipientUserId),
+    index('idx_comm_type').on(t.communicationType),
+  ],
+);
+
+export const academicCommunicationAuditLogs = pgTable(
+  'academic_communication_audit_logs',
+  {
+    id: text('id').primaryKey(),
+    notificationId: text('notification_id')
+      .notNull()
+      .references(() => academicCommunications.notificationId, { onDelete: 'restrict' }),
+    action: text('action').notNull(),
+    fromStatus: text('from_status'),
+    toStatus: text('to_status').notNull(),
+    actorId: text('actor_id').notNull(),
+    actorUsername: text('actor_username').notNull(),
+    actorName: text('actor_name').notNull(),
+    actorRole: text('actor_role').notNull(),
+    reason: text('reason').notNull(),
+    evaluationFingerprint: text('evaluation_fingerprint').notNull(),
+    metadataJson: jsonb('metadata_json').notNull().default({}),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('idx_comm_audit_notification').on(t.notificationId, t.createdAt)],
+);
+
 
 
 

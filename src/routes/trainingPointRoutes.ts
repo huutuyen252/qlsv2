@@ -168,9 +168,9 @@ trainingPointRouter.get('/officer-assignments', (req: Request, res: Response) =>
   });
 });
 
-trainingPointRouter.post('/officer-assignments', requirePortalPermission('canEvaluateTraining'), (req: Request, res: Response) => {
+trainingPointRouter.post('/officer-assignments', requirePortalPermission('canEvaluateTraining'), (req: PortalAuthRequest, res: Response) => {
   try {
-    const { studentCode, classId, roleId, validFrom, validTo, note, assignedBy } = req.body;
+    const { studentCode, classId, roleId, validFrom, validTo, note } = req.body;
     if (!studentCode || !roleId) {
       return res.status(400).json({ success: false, message: 'Thiếu sinh viên hoặc chức vụ được phân công' });
     }
@@ -181,7 +181,7 @@ trainingPointRouter.post('/officer-assignments', requirePortalPermission('canEva
       validFrom,
       validTo,
       note,
-      assignedBy: assignedBy || 'admin',
+      assignedBy: req.authUser?.username || 'admin',
     });
     return res.status(201).json({ success: true, message: 'Phân công cán bộ lớp thành công', data: created });
   } catch (error: any) {
@@ -244,15 +244,15 @@ trainingPointRouter.get('/months', (req: Request, res: Response) => {
   return res.json({ success: true, data: getTrainingMonths(academicYear as string) });
 });
 
-trainingPointRouter.put('/months/:month/:year/status', requirePortalPermission('canEvaluateTraining'), (req: Request, res: Response) => {
+trainingPointRouter.put('/months/:month/:year/status', requirePortalPermission('canEvaluateTraining'), (req: PortalAuthRequest, res: Response) => {
   try {
     const month = parseInt(req.params.month, 10);
     const year = parseInt(req.params.year, 10);
-    const { status, user, reopenReason } = req.body;
+    const { status, reopenReason } = req.body;
     if (!status) {
       return res.status(400).json({ success: false, message: 'Thiếu trạng thái tháng' });
     }
-    const updated = updateMonthStatus(month, year, status, user || 'admin', reopenReason);
+    const updated = updateMonthStatus(month, year, status, req.authUser?.username || 'admin', reopenReason);
     return res.json({ success: true, message: `Tháng ${month}/${year} đã chuyển sang trạng thái: ${status}`, data: updated });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
@@ -262,19 +262,25 @@ trainingPointRouter.put('/months/:month/:year/status', requirePortalPermission('
 // ==========================================
 // 3. TỔNG HỢP ĐIỂM THÁNG & CÁ NHÂN
 // ==========================================
-trainingPointRouter.get('/monthly-accounts', async (req: Request, res: Response) => {
+trainingPointRouter.get('/monthly-accounts', async (req: PortalAuthRequest, res: Response) => {
   try {
     const { month, year, classId, studentCode } = req.query;
     const m = month ? parseInt(month as string, 10) : 11;
     const y = year ? parseInt(year as string, 10) : 2026;
+    const isStudent = req.authUser?.role === 'STUDENT';
+    const ownCode = (req.authUser?.studentCode || req.authUser?.username || '').trim().toLowerCase();
 
-    // Lấy danh sách sinh viên phù hợp
+    // Lấy danh sách sinh viên phù hợp (Anti-IDOR: sinh viên chỉ xem tài khoản của chính mình)
     let studentList = await getAllSinhVien();
-    if (classId) {
-      studentList = studentList.filter((s) => s.lop.toLowerCase() === (classId as string).toLowerCase());
-    }
-    if (studentCode) {
-      studentList = studentList.filter((s) => s.maSV.toLowerCase() === (studentCode as string).toLowerCase());
+    if (isStudent) {
+      studentList = studentList.filter((s) => s.maSV.toLowerCase() === ownCode);
+    } else {
+      if (classId) {
+        studentList = studentList.filter((s) => s.lop.toLowerCase() === (classId as string).toLowerCase());
+      }
+      if (studentCode) {
+        studentList = studentList.filter((s) => s.maSV.toLowerCase() === (studentCode as string).toLowerCase());
+      }
     }
 
     const accounts = studentList.map((st) => {
@@ -293,11 +299,17 @@ trainingPointRouter.get('/monthly-accounts', async (req: Request, res: Response)
   }
 });
 
-trainingPointRouter.get('/student-scorecard', (req: Request, res: Response) => {
+trainingPointRouter.get('/student-scorecard', (req: PortalAuthRequest, res: Response) => {
   try {
     const { studentCode, month, year } = req.query;
     if (!studentCode) {
       return res.status(400).json({ success: false, message: 'Thiếu mã sinh viên' });
+    }
+    if (req.authUser?.role === 'STUDENT') {
+      const ownCode = (req.authUser.studentCode || req.authUser.username || '').trim().toLowerCase();
+      if (String(studentCode).trim().toLowerCase() !== ownCode) {
+        return res.status(403).json({ success: false, message: 'Bạn chỉ được phép xem bảng điểm rèn luyện của chính mình.' });
+      }
     }
     const m = month ? parseInt(month as string, 10) : 11;
     const y = year ? parseInt(year as string, 10) : 2026;
@@ -320,12 +332,14 @@ trainingPointRouter.get('/student-scorecard', (req: Request, res: Response) => {
 // ==========================================
 // 4. GIAO DỊCH ĐIỂM (TẠO, DUYỆT, TỪ CHỐI, HỦY)
 // ==========================================
-trainingPointRouter.get('/transactions', (req: Request, res: Response) => {
+trainingPointRouter.get('/transactions', (req: PortalAuthRequest, res: Response) => {
   try {
     const { studentCode, classId, month, year, status } = req.query;
+    const isStudent = req.authUser?.role === 'STUDENT';
+    const ownCode = req.authUser?.studentCode || req.authUser?.username;
     const list = getTransactions({
-      studentCode: studentCode as string,
-      classId: classId as string,
+      studentCode: isStudent ? ownCode : (studentCode as string),
+      classId: isStudent ? undefined : (classId as string),
       month: month ? parseInt(month as string, 10) : undefined,
       year: year ? parseInt(year as string, 10) : undefined,
       status: status as any,
@@ -336,9 +350,13 @@ trainingPointRouter.get('/transactions', (req: Request, res: Response) => {
   }
 });
 
-trainingPointRouter.post('/transactions', (req: Request, res: Response) => {
+trainingPointRouter.post('/transactions', requirePortalPermission('canEvaluateTraining'), (req: PortalAuthRequest, res: Response) => {
   try {
-    const tx = createTransaction(req.body);
+    const tx = createTransaction({
+      ...req.body,
+      createdBy: req.authUser?.username || 'admin',
+      createdByName: req.authUser?.fullName || req.authUser?.username || 'Quản trị viên',
+    });
     return res.status(201).json({
       success: true,
       message: tx.status === 'APPROVED' ? 'Đã cộng/trừ điểm thành công' : 'Đã gửi giao dịch điểm chờ duyệt',
@@ -350,9 +368,9 @@ trainingPointRouter.post('/transactions', (req: Request, res: Response) => {
 });
 
 // Nhập điểm hàng loạt theo sự kiện
-trainingPointRouter.post('/transactions/batch', requirePortalPermission('canEvaluateTraining'), (req: Request, res: Response) => {
+trainingPointRouter.post('/transactions/batch', requirePortalPermission('canEvaluateTraining'), (req: PortalAuthRequest, res: Response) => {
   try {
-    const { students, criterionId, month, year, occurredAt, note, evidenceUrl, createdBy, createdByName, autoSubmit } = req.body;
+    const { students, criterionId, month, year, occurredAt, note, evidenceUrl, autoSubmit } = req.body;
     if (!Array.isArray(students) || students.length === 0) {
       return res.status(400).json({ success: false, message: 'Danh sách sinh viên trống' });
     }
@@ -377,8 +395,8 @@ trainingPointRouter.post('/transactions/batch', requirePortalPermission('canEval
           pointsPerOccurrence: s.pointsPerOccurrence,
           note: s.note || note,
           evidenceUrl,
-          createdBy: createdBy || 'admin',
-          createdByName: createdByName || 'Quản trị viên',
+          createdBy: req.authUser?.username || 'admin',
+          createdByName: req.authUser?.fullName || req.authUser?.username || 'Quản trị viên',
           autoSubmit: autoSubmit !== undefined ? autoSubmit : true,
         });
         createdList.push(tx);
@@ -399,33 +417,32 @@ trainingPointRouter.post('/transactions/batch', requirePortalPermission('canEval
   }
 });
 
-trainingPointRouter.put('/transactions/:id/approve', requirePortalPermission('canEvaluateTraining'), (req: Request, res: Response) => {
+trainingPointRouter.put('/transactions/:id/approve', requirePortalPermission('canEvaluateTraining'), (req: PortalAuthRequest, res: Response) => {
   try {
     const { id } = req.params;
-    const { approvedBy, approvedByName } = req.body;
-    const tx = approveTransaction(id, approvedBy || 'admin', approvedByName);
+    const tx = approveTransaction(id, req.authUser?.username || 'admin', req.authUser?.fullName);
     return res.json({ success: true, message: 'Đã duyệt giao dịch điểm thành công và tính lại điểm tháng', data: tx });
   } catch (error: any) {
     return res.status(400).json({ success: false, message: error.message });
   }
 });
 
-trainingPointRouter.put('/transactions/:id/reject', requirePortalPermission('canEvaluateTraining'), (req: Request, res: Response) => {
+trainingPointRouter.put('/transactions/:id/reject', requirePortalPermission('canEvaluateTraining'), (req: PortalAuthRequest, res: Response) => {
   try {
     const { id } = req.params;
-    const { rejectedBy, reason } = req.body;
-    const tx = rejectTransaction(id, rejectedBy || 'admin', reason || 'Không đủ điều kiện / thiếu minh chứng');
+    const { reason } = req.body;
+    const tx = rejectTransaction(id, req.authUser?.username || 'admin', reason || 'Không đủ điều kiện / thiếu minh chứng');
     return res.json({ success: true, message: 'Đã từ chối giao dịch điểm', data: tx });
   } catch (error: any) {
     return res.status(400).json({ success: false, message: error.message });
   }
 });
 
-trainingPointRouter.put('/transactions/:id/cancel', requirePortalPermission('canEvaluateTraining'), (req: Request, res: Response) => {
+trainingPointRouter.put('/transactions/:id/cancel', requirePortalPermission('canEvaluateTraining'), (req: PortalAuthRequest, res: Response) => {
   try {
     const { id } = req.params;
-    const { cancelledBy, reason, createReversal } = req.body;
-    const result = cancelTransaction(id, cancelledBy || 'admin', reason || 'Hủy giao dịch theo yêu cầu', createReversal);
+    const { reason, createReversal } = req.body;
+    const result = cancelTransaction(id, req.authUser?.username || 'admin', reason || 'Hủy giao dịch theo yêu cầu', createReversal);
     return res.json({
       success: true,
       message: result.reversal ? 'Đã hủy giao dịch và tạo giao dịch đảo ngược để bù trừ điểm' : 'Đã hủy giao dịch điểm',
@@ -439,17 +456,28 @@ trainingPointRouter.put('/transactions/:id/cancel', requirePortalPermission('can
 // ==========================================
 // 5. KHIẾU NẠI & PHẢN HỒI
 // ==========================================
-trainingPointRouter.get('/appeals', (req: Request, res: Response) => {
+trainingPointRouter.get('/appeals', (req: PortalAuthRequest, res: Response) => {
   const { studentCode, status } = req.query;
-  const list = getAppeals({ studentCode: studentCode as string, status: status as string });
+  const isStudent = req.authUser?.role === 'STUDENT';
+  const ownCode = req.authUser?.studentCode || req.authUser?.username;
+  const list = getAppeals({
+    studentCode: isStudent ? ownCode : (studentCode as string),
+    status: status as string,
+  });
   return res.json({ success: true, data: list, total: list.length });
 });
 
-trainingPointRouter.post('/appeals', (req: Request, res: Response) => {
+trainingPointRouter.post('/appeals', (req: PortalAuthRequest, res: Response) => {
   try {
     const { studentCode, title, reason, transactionId, month, year, evidenceUrl } = req.body;
     if (!studentCode || !reason) {
       return res.status(400).json({ success: false, message: 'Thiếu mã sinh viên hoặc lý do khiếu nại' });
+    }
+    if (req.authUser?.role === 'STUDENT') {
+      const ownCode = (req.authUser.studentCode || req.authUser.username || '').trim().toLowerCase();
+      if (String(studentCode).trim().toLowerCase() !== ownCode) {
+        return res.status(403).json({ success: false, message: 'Sinh viên chỉ được gửi khiếu nại cho chính mình.' });
+      }
     }
     const created = createAppeal({
       studentCode,
@@ -466,14 +494,14 @@ trainingPointRouter.post('/appeals', (req: Request, res: Response) => {
   }
 });
 
-trainingPointRouter.put('/appeals/:id/resolve', requirePortalPermission('canEvaluateTraining'), (req: Request, res: Response) => {
+trainingPointRouter.put('/appeals/:id/resolve', requirePortalPermission('canEvaluateTraining'), (req: PortalAuthRequest, res: Response) => {
   try {
     const { id } = req.params;
-    const { status, replyNote, reviewedBy } = req.body;
+    const { status, replyNote } = req.body;
     if (!status || (status !== 'ACCEPTED' && status !== 'REJECTED')) {
       return res.status(400).json({ success: false, message: 'Trạng thái giải quyết không hợp lệ' });
     }
-    const updated = resolveAppeal(id, status, replyNote || '', reviewedBy || 'admin');
+    const updated = resolveAppeal(id, status, replyNote || '', req.authUser?.username || 'admin');
     return res.json({ success: true, message: `Đã phản hồi khiếu nại (${status})`, data: updated });
   } catch (error: any) {
     return res.status(400).json({ success: false, message: error.message });

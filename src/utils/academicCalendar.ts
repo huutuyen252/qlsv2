@@ -39,8 +39,3 @@ export function getAcademicPeriod(
   };
 }
 
-export function getPreviousAcademicYear(date = new Date()): string {
-  const { academicYear } = getAcademicPeriod(date);
-  const startYear = Number(academicYear.slice(0, 4));
-  return `${startYear - 1}-${startYear}`;
-}

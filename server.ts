@@ -60,7 +60,6 @@ import {
   syncAllTrainingPointsFromAttendance,
   getAllAuditLogs,
   createAuditLog,
-  clearAuditLogs,
   getAllIdMappings,
   getAllMigrationConflicts,
   executeDataBackfill,
@@ -71,7 +70,7 @@ import { dataSyncService, dataSyncEventBus } from './src/services/dataSyncServic
 import type { DataSyncEvent } from './src/types/sync';
 import { SinhVien, Diem, RenLuyen, ThoiKhoaBieu, ThiLaiHocLai, NamHoc, HocKy, Lop, DiemDanh, ThongBaoKiemTra, MonHoc, NghiLe, AuditLogEntry } from './src/types/index';
 import { uploadToCloudStorage, getStorageStatus } from './src/lib/cloudStorage';
-import { hashPassword, verifyPassword, isBcryptHash, resolvePlainPassword } from './src/utils/security';
+import { hashPassword, verifyPassword, isBcryptHash } from './src/utils/security';
 import {
   normalizeClassName,
   normalizeFacultyName,
@@ -82,8 +81,20 @@ import {
   requirePortalPermission,
   issueSignedPortalToken,
   hasPortalPermission,
+  assertProductionAuthSecretsConfigured,
+  setSessionCookies,
+  clearSessionCookies,
+  requireCsrfProtection,
+  resolveAuthUser,
   PortalAuthRequest,
 } from './src/middleware/portalAuth';
+import {
+  assertProductionDatabaseConfigured,
+  getDatabaseTransportSecurityInfo,
+  getPoolMetrics,
+  pool as pgPool,
+  ServiceUnavailableError,
+} from './src/db/index';
 import { studentProfileRouter } from './src/routes/studentProfileRoutes';
 import {
   ensureProfileExpansionSchema,
@@ -105,7 +116,13 @@ function getReqIp(req: Request): string {
 }
 
 async function startServer() {
+  // Production fail-fast guards: abort startup if mandatory secrets or DB config are missing
+  assertProductionAuthSecretsConfigured();
+  assertProductionDatabaseConfigured();
+
   const app = express();
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
   const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
   try {
     await seedInitialDataIfNeeded();
@@ -116,19 +133,133 @@ async function startServer() {
   }
   app.use(express.json({ limit: '10mb' }));
   app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+
+  // Strict CORS allowlist + Security Headers (iframe-safe: no X-Frame-Options)
+  const configuredOrigins = new Set(
+    [
+      ...(process.env.CORS_ORIGIN || '').split(','),
+      process.env.APP_URL || '',
+      process.env.SHARED_APP_URL || '',
+    ]
+      .map((o) => o.trim().replace(/\/+$/, ''))
+      .filter(Boolean)
+  );
+
   app.use((req, res, next) => {
-    res.header('Access-Control-Allow-Origin', '*');
-    res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
-    res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (req.secure || String(req.headers['x-forwarded-proto'] || '').includes('https')) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim().replace(/\/+$/, '') : '';
+    const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').trim();
+    let originAllowed = false;
+    if (origin) {
+      if (configuredOrigins.has(origin)) {
+        originAllowed = true;
+      } else {
+        try {
+          const parsed = new URL(origin);
+          if (reqHost && parsed.host === reqHost) {
+            originAllowed = true;
+          } else if (
+            process.env.NODE_ENV !== 'production' &&
+            (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+          ) {
+            originAllowed = true;
+          }
+        } catch {
+          originAllowed = false;
+        }
+      }
+    }
+
+    if (origin && originAllowed) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Vary', 'Origin');
+    }
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Origin, X-Requested-With, Content-Type, Accept, Authorization, X-CSRF-Token'
+    );
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     if (req.method === 'OPTIONS') {
-      return res.sendStatus(200);
+      return res.sendStatus(origin && !originAllowed ? 403 : 204);
     }
     next();
   });
 
-  // Health check endpoint
-  app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ status: 'ok', timestamp: new Date().toISOString() });
+  // CSRF double-submit / same-origin protection for cookie-authenticated mutations
+  app.use('/api', requireCsrfProtection);
+
+  // Guaranteed audit coverage for every authenticated mutating /api/* request
+  const EXPLICITLY_AUDITED_PATHS = new Set([
+    '/auth/login',
+    '/auth/logout',
+    '/auth/register',
+    '/audit-logs',
+    '/users',
+    '/students',
+    '/students/import',
+    '/grades',
+    '/grades/import',
+    '/admin/clear-all-data',
+    '/migration/backfill',
+    '/sync/reconcile',
+  ]);
+  app.use('/api', (req: PortalAuthRequest, res: Response, next) => {
+    const method = req.method.toUpperCase();
+    if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+      return next();
+    }
+    res.on('finish', () => {
+      if (res.statusCode >= 400 || res.locals.audited) return;
+      const actor = req.authUser;
+      if (!actor) return;
+      if (EXPLICITLY_AUDITED_PATHS.has(req.path)) return;
+      void createAuditLog({
+        user: actor.username,
+        role: actor.role,
+        actorUserId: actor.id,
+        action: `${method}_${req.path.replace(/^\/+/, '').split('/')[0]?.toUpperCase() || 'API'}`,
+        target: req.originalUrl.split('?')[0],
+        details: `${method} ${req.originalUrl.split('?')[0]} (HTTP ${res.statusCode})`,
+        status: 'SUCCESS',
+        ip: getReqIp(req),
+      }).catch(() => {});
+    });
+    next();
+  });
+
+  // Health check endpoint with live PostgreSQL connectivity & pool metrics
+  app.get('/api/health', async (_req: Request, res: Response) => {
+    const transportInfo = getDatabaseTransportSecurityInfo();
+    let dbConnected = false;
+    let dbLatencyMs: number | null = null;
+    if (pgPool) {
+      const t0 = performance.now();
+      try {
+        await pgPool.query('SELECT 1');
+        dbConnected = true;
+        dbLatencyMs = Number((performance.now() - t0).toFixed(2));
+      } catch {
+        dbConnected = false;
+      }
+    }
+    res.status(dbConnected || !transportInfo.strictProductionNoFallback ? 200 : 503).json({
+      status: dbConnected ? 'ok' : 'degraded',
+      timestamp: new Date().toISOString(),
+      database: {
+        connected: dbConnected,
+        latencyMs: dbLatencyMs,
+        transport: transportInfo.transport,
+        strictProductionNoFallback: transportInfo.strictProductionNoFallback,
+        pool: getPoolMetrics(),
+      },
+    });
   });
 
   // Phân hệ Mở rộng Hồ sơ Sinh viên (Địa chỉ 2 cấp, Gia đình, Dân tộc/Tôn giáo, Đoàn/Đảng, Custom Fields, List Builder)
@@ -280,37 +411,35 @@ async function startServer() {
       }
       failedLoginAttempts[key] = 0;
 
-      // Tự động nâng cấp mật khẩu lên chuỗi hash Bcrypt nếu tài khoản chưa được mã hóa
+      // Tự động nâng cấp mật khẩu lên chuỗi hash Bcrypt nếu tài khoản chưa được mã hóa (không lưu plaintext)
       if (isPasswordCorrect && !isBcryptHash(user.password || '')) {
         try {
           const bcryptHashed = hashPassword(password.trim());
-          await updateUser(user.id, { password: bcryptHashed, plainPassword: password.trim() });
+          await updateUser(user.id, { password: bcryptHashed, plainPassword: null as any });
           user.password = bcryptHashed;
-          user.plainPassword = password.trim();
         } catch (upgradeErr) {
           console.warn('[Security] Không thể tự động nâng cấp mật khẩu sang bcrypt:', upgradeErr);
         }
-      } else if (isPasswordCorrect && !user.plainPassword) {
-        try {
-          await updateUser(user.id, { plainPassword: password.trim() });
-          user.plainPassword = password.trim();
-        } catch {}
       }
       await createAuditLog({
         user: user.username,
         role: user.role,
+        actorUserId: user.id,
         action: 'LOGIN',
         target: 'Hệ thống Quản trị & Đào tạo',
-        details: `Đăng nhập thành công vào hệ thống qua trình duyệt với vai trò ${user.role} (${user.fullName})`,
+        details: `Đăng nhập thành công vào hệ thống với vai trò ${user.role} (${user.fullName})`,
         status: 'SUCCESS',
         ip: getReqIp(req),
       });
+      res.locals.audited = true;
       const signedToken = issueSignedPortalToken(user);
+      const csrfToken = setSessionCookies(req, res, signedToken);
       const { password: _pwd, plainPassword: _plainPwd, ...safeUser } = user as any;
       return res.json({
         success: true,
         message: 'Đăng nhập thành công',
         accessToken: signedToken,
+        csrfToken,
         user: safeUser,
       });
     } catch (error: any) {
@@ -318,21 +447,50 @@ async function startServer() {
       return res.status(500).json({ success: false, message: error.message || 'Lỗi xử lý đăng nhập' });
     }
   });
+  app.post('/api/auth/logout', async (req: PortalAuthRequest, res: Response) => {
+    try {
+      const actor = await resolveAuthUser(req);
+      if (actor) {
+        await createAuditLog({
+          user: actor.username,
+          role: actor.role,
+          actorUserId: actor.id,
+          action: 'LOGOUT',
+          target: 'Cổng xác thực',
+          details: `Người dùng [${actor.username}] đã đăng xuất khỏi hệ thống`,
+          status: 'SUCCESS',
+          ip: getReqIp(req),
+        });
+      }
+      res.locals.audited = true;
+      clearSessionCookies(req, res);
+      return res.json({ success: true, message: 'Đã đăng xuất thành công.' });
+    } catch {
+      clearSessionCookies(req, res);
+      return res.json({ success: true, message: 'Đã đăng xuất thành công.' });
+    }
+  });
   app.post('/api/auth/register', async (req: Request, res: Response) => {
     try {
-      const { username, fullName, role, email, password, studentCode, faculty } = req.body;
+      const { username, fullName, email, password, studentCode, faculty } = req.body;
+      // Public self-registration ALWAYS assigns least-privilege STUDENT role (privileged roles require ADMIN via POST /api/users)
+      const assignedRole = 'STUDENT' as const;
       if (
         !username?.trim() ||
         !fullName?.trim() ||
-        !role ||
         !email?.trim() ||
         !password?.trim() ||
-        !faculty?.trim() ||
-        (role === 'STUDENT' && !studentCode?.trim() && !username?.trim())
+        !faculty?.trim()
       ) {
         return res.status(400).json({
           success: false,
           message: 'Bắt buộc điền đầy đủ tất cả các ô thông tin, không được bỏ trống bất kỳ ô nào!',
+        });
+      }
+      if (password.trim().length < 6) {
+        return res.status(400).json({
+          success: false,
+          message: 'Mật khẩu phải có tối thiểu 6 ký tự.',
         });
       }
       const existing = await getUserByUsername(username.trim());
@@ -344,29 +502,40 @@ async function startServer() {
         id: `u-${Date.now()}`,
         username: username.trim(),
         fullName: fullName.trim(),
-        role,
+        role: assignedRole,
         email: email.trim() || `${username}@tdnu.edu.vn`,
         password: hashPassword(rawPass),
-        plainPassword: rawPass,
-        studentCode: role === 'STUDENT' ? (studentCode || username).trim() : undefined,
+        studentCode: (studentCode || username).trim(),
         faculty: faculty ? normalizeFacultyName(faculty) : '',
         status: 'ACTIVE' as const,
         createdAt: new Date().toISOString().split('T')[0],
         permissions: {
-          canManageUsers: role === 'ADMIN',
-          canManageStudents: role === 'ADMIN' || role === 'LECTURER',
-          canEditGrades: role === 'ADMIN' || role === 'LECTURER',
-          canImportExcel: role === 'ADMIN' || role === 'LECTURER',
-          canEvaluateTraining: role === 'ADMIN' || role === 'LECTURER',
-          canApproveRetakes: role === 'ADMIN',
-          canManageSchedule: role === 'ADMIN' || role === 'LECTURER',
+          canManageUsers: false,
+          canManageStudents: false,
+          canEditGrades: false,
+          canImportExcel: false,
+          canEvaluateTraining: false,
+          canApproveRetakes: false,
+          canManageSchedule: false,
         },
       };
       const created = await createUser(newUser);
+      await createAuditLog({
+        user: created.username,
+        role: created.role,
+        actorUserId: created.id,
+        action: 'REGISTER',
+        target: `User: ${created.username}`,
+        details: `Đăng ký mới tài khoản sinh viên [${created.username}] (${created.fullName})`,
+        status: 'SUCCESS',
+        ip: getReqIp(req),
+      });
+      res.locals.audited = true;
+      const { password: _pwd, plainPassword: _plainPwd, ...safeCreated } = created as any;
       return res.status(201).json({
         success: true,
-        message: 'Đăng ký tài khoản thành công! Bạn có thể đăng nhập ngay.',
-        user: created,
+        message: 'Đăng ký tài khoản sinh viên thành công! Bạn có thể đăng nhập ngay.',
+        user: safeCreated,
       });
     } catch (error: any) {
       console.error('Register error:', error);
@@ -396,44 +565,28 @@ async function startServer() {
   });
   app.post('/api/users/reveal-passwords', requirePortalRoles('ADMIN'), async (req: PortalAuthRequest, res: Response) => {
     try {
-      const rawIds = req.body?.userIds;
-      let requestedIds: Set<string> | null = null;
-      if (rawIds !== undefined) {
-        if (!Array.isArray(rawIds) || !rawIds.every((id) => typeof id === 'string' && id.trim().length > 0)) {
-          return res.status(400).json({ success: false, message: 'Danh sách mã tài khoản không hợp lệ.' });
-        }
-        requestedIds = new Set(rawIds.map((id) => id.trim()));
-      }
-      const userList = await getAllUsers();
-      const targetUsers = requestedIds
-        ? userList.filter((u: any) => requestedIds!.has(u.id))
-        : userList;
-      const passwords: Record<string, string> = {};
-      for (const u of targetUsers) {
-        passwords[u.id] = resolvePlainPassword(u as any);
-      }
-      try {
-        await createAuditLog({
-          user: req.authUser?.username || 'admin',
-          role: 'ADMIN',
-          action: 'VIEW_PASSWORD',
-          target: requestedIds && requestedIds.size === 1
-            ? `User ID: ${Array.from(requestedIds)[0]}`
-            : `Danh sách người dùng (${targetUsers.length} tài khoản)`,
-          details: `Quản trị viên xem mật khẩu ${requestedIds ? `${targetUsers.length} tài khoản được chọn` : 'toàn bộ tài khoản hệ thống'}`,
-          status: 'SUCCESS',
-          ip: getReqIp(req),
-        });
-      } catch {
-        // ignore audit log write error
-      }
-      res.setHeader('Cache-Control', 'no-store');
-      return res.json({ success: true, data: passwords });
-    } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message || 'Không thể tải mật khẩu người dùng' });
+      await createAuditLog({
+        user: req.authUser?.username || 'admin',
+        role: req.authUser?.role || 'ADMIN',
+        actorUserId: req.authUser?.id,
+        action: 'VIEW_PASSWORD_BLOCKED',
+        target: 'Chính sách bảo mật mật khẩu',
+        details: 'Yêu cầu xem mật khẩu dạng rõ bị từ chối: mật khẩu được băm một chiều (bcrypt) và không lưu dạng văn bản thuần.',
+        status: 'WARNING',
+        ip: getReqIp(req),
+      });
+      res.locals.audited = true;
+    } catch {
+      // ignore audit write error
     }
+    return res.status(410).json({
+      success: false,
+      code: 'PASSWORD_REVEAL_DISABLED',
+      message: 'Tính năng xem mật khẩu dạng rõ đã bị vô hiệu hóa theo chính sách bảo mật. Vui lòng sử dụng chức năng đặt lại mật khẩu.',
+      data: {},
+    });
   });
-  app.post('/api/users', requirePortalRoles('ADMIN'), async (req: Request, res: Response) => {
+  app.post('/api/users', requirePortalRoles('ADMIN'), async (req: PortalAuthRequest, res: Response) => {
     try {
       const { username, fullName, role, email, password, plainPassword, studentCode, faculty, permissions } = req.body;
       if (!username || !fullName || !role) {
@@ -451,7 +604,6 @@ async function startServer() {
         role,
         email: email || `${username}@tdnu.edu.vn`,
         password: hashPassword(rawPassword),
-        plainPassword: rawPassword,
         studentCode: role === 'STUDENT' ? (studentCode || username).trim() : undefined,
         faculty: faculty || 'Bộ môn Đào tạo',
         status: 'ACTIVE' as const,
@@ -468,15 +620,18 @@ async function startServer() {
       };
       const created = await createUser(newUser);
       await createAuditLog({
-        user: 'admin',
-        role: 'ADMIN',
+        user: req.authUser?.username || 'admin',
+        role: req.authUser?.role || 'ADMIN',
+        actorUserId: req.authUser?.id,
         action: 'CREATE_USER',
         target: `User: ${created.username}`,
         details: `Tạo tài khoản mới [${created.username}] - Vai trò ${created.role} (${created.fullName})`,
         status: 'SUCCESS',
-        ip: (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || '127.0.0.1',
+        ip: getReqIp(req),
       });
-      return res.status(201).json({ success: true, message: 'Đã tạo tài khoản và cấp quyền thành công trong PostgreSQL', data: created });
+      res.locals.audited = true;
+      const { password: _pwd, plainPassword: _plainPwd, ...safeCreated } = created as any;
+      return res.status(201).json({ success: true, message: 'Đã tạo tài khoản và cấp quyền thành công trong PostgreSQL', data: safeCreated });
     } catch (error: any) {
       return res.status(500).json({ success: false, message: error.message });
     }
@@ -510,13 +665,11 @@ async function startServer() {
       if (password !== undefined && password.trim() !== '') {
         const p = password.trim();
         updateData.password = hashPassword(p);
-        updateData.plainPassword = p;
+        updateData.plainPassword = null;
       }
-      if (plainPassword !== undefined && plainPassword.trim() !== '') {
-        updateData.plainPassword = plainPassword.trim();
-        if (!updateData.password) {
-          updateData.password = hashPassword(plainPassword.trim());
-        }
+      if (plainPassword !== undefined && plainPassword.trim() !== '' && !updateData.password) {
+        updateData.password = hashPassword(plainPassword.trim());
+        updateData.plainPassword = null;
       }
       if (faculty !== undefined) updateData.faculty = faculty.trim();
       if (studentCode !== undefined) updateData.studentCode = studentCode.trim();
@@ -692,15 +845,18 @@ async function startServer() {
         return res.status(400).json({ success: false, message: 'Mã sinh viên đã tồn tại' });
       }
       const created = await createSinhVien(newStudent);
+      const actor = (req as PortalAuthRequest).authUser;
       await createAuditLog({
-        user: 'admin',
-        role: 'ADMIN',
+        user: actor?.username || 'admin',
+        role: actor?.role || 'ADMIN',
+        actorUserId: actor?.id,
         action: 'CREATE_STUDENT',
         target: `Sinh viên: ${created.maSV}`,
         details: `Thêm mới hồ sơ sinh viên ${created.hoTen} (${created.maSV}) - Lớp ${created.lop}`,
         status: 'SUCCESS',
-        ip: (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || '127.0.0.1',
+        ip: getReqIp(req),
       });
+      res.locals.audited = true;
       return res.status(201).json({ success: true, message: 'Thêm hồ sơ sinh viên thành công vào PostgreSQL', data: created });
     } catch (error: any) {
       return res.status(500).json({ success: false, message: error.message });
@@ -822,7 +978,6 @@ async function startServer() {
               fullName: st.hoTen.trim(),
               email: st.email || `${st.maSV.trim().toLowerCase()}@tdnu.edu.vn`,
               password: hashPassword('123456'),
-              plainPassword: '123456',
               studentCode: st.maSV.trim(),
               faculty: normKhoa,
               role: 'STUDENT',
@@ -1647,21 +1802,6 @@ async function startServer() {
       return res.status(500).json({ success: false, message: error.message });
     }
   });
-  app.post(['/api/schedule/delete-by-year', '/api/tkb/delete-by-year'], requirePortalPermission('canManageSchedule'), async (req: Request, res: Response) => {
-    try {
-      const { namHoc, hocKy, lop } = req.body;
-      const result = await deleteThoiKhoaBieuByYear(namHoc, hocKy, lop);
-      const yearLabel = !namHoc || namHoc === 'ALL' ? 'tất cả năm học' : `năm học ${namHoc}`;
-      const hkLabel = hocKy && hocKy !== 'ALL' ? ` (HK: ${hocKy})` : '';
-      return res.json({
-        success: true,
-        message: `Đã xóa thành công ${result.count || 0} mục thời khóa biểu của ${yearLabel}${hkLabel} khỏi PostgreSQL`,
-        count: result.count || 0,
-      });
-    } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
-    }
-  });
   app.delete(['/api/schedule/:id', '/api/tkb/:id', '/tkb/:id'], requirePortalPermission('canManageSchedule'), async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
@@ -1736,10 +1876,14 @@ async function startServer() {
       return res.status(500).json({ success: false, message: error.message });
     }
   });
-  app.get(['/api/attendance', '/api/diemdanh'], requirePortalAuth, async (req: Request, res: Response) => {
+  app.get(['/api/attendance', '/api/diemdanh'], requirePortalAuth, async (req: PortalAuthRequest, res: Response) => {
     try {
       const { maSV, maMH } = req.query;
-      const list = await getAllDiemDanh(maSV as string, maMH as string);
+      const targetMaSV =
+        req.authUser?.role === 'STUDENT'
+          ? (req.authUser.studentCode || req.authUser.username)
+          : (maSV as string);
+      const list = await getAllDiemDanh(targetMaSV, maMH as string);
       return res.json({ success: true, data: list });
     } catch (error: any) {
       return res.status(500).json({ success: false, message: error.message });
@@ -2084,19 +2228,24 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/audit-logs', requirePortalRoles('ADMIN'), async (req: Request, res: Response) => {
+  app.delete('/api/audit-logs', requirePortalRoles('ADMIN'), async (req: PortalAuthRequest, res: Response) => {
     try {
-      await clearAuditLogs();
       await createAuditLog({
-        user: 'admin',
-        role: 'ADMIN',
-        action: 'CLEAR_LOGS',
+        user: req.authUser?.username || 'admin',
+        role: req.authUser?.role || 'ADMIN',
+        actorUserId: req.authUser?.id,
+        action: 'CLEAR_LOGS_BLOCKED',
         target: 'Nhật ký Audit Logs',
-        details: 'Quản trị viên đã xóa sạch toàn bộ lịch sử nhật ký hệ thống',
-        status: 'SUCCESS',
-        ip: (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || '127.0.0.1',
+        details: 'Yêu cầu xóa nhật ký hệ thống bị chặn theo chính sách bất biến nhật ký kiểm toán (append-only).',
+        status: 'WARNING',
+        ip: getReqIp(req),
       });
-      return res.json({ success: true, message: 'Đã xóa toàn bộ nhật ký hệ thống thành công' });
+      res.locals.audited = true;
+      return res.status(403).json({
+        success: false,
+        code: 'AUDIT_LOG_IMMUTABLE',
+        message: 'Nhật ký kiểm toán (Audit Logs) là bất biến và không được phép xóa.',
+      });
     } catch (error: any) {
       return res.status(500).json({ success: false, message: error.message });
     }
@@ -2121,19 +2270,21 @@ async function startServer() {
     }
   });
 
-  app.post('/api/migration/backfill', requirePortalRoles('ADMIN'), async (req: Request, res: Response) => {
+  app.post('/api/migration/backfill', requirePortalRoles('ADMIN'), async (req: PortalAuthRequest, res: Response) => {
     try {
       const batchTag = req.body?.batchTag || `BATCH_${Date.now()}`;
       const result = await executeDataBackfill(batchTag);
       await createAuditLog({
-        user: req.body?.user || 'admin',
-        role: 'ADMIN',
+        user: req.authUser?.username || 'admin',
+        role: req.authUser?.role || 'ADMIN',
+        actorUserId: req.authUser?.id,
         action: 'MIGRATION_BACKFILL',
         target: 'Hệ thống CSDL Chuẩn hóa',
         details: `Thực hiện backfill dữ liệu chuẩn hóa đợt ${batchTag}. Kết quả: Sinh viên (${result.students.mapped}/${result.students.total}), Xung đột (${result.conflictsLogged})`,
         status: 'SUCCESS',
         ip: getReqIp(req),
       });
+      res.locals.audited = true;
       return res.json({ success: true, data: result });
     } catch (error: any) {
       return res.status(500).json({ success: false, message: error.message });
@@ -2209,58 +2360,6 @@ async function startServer() {
       return res.status(500).json({ success: false, message: error.message });
     }
   });
-  app.get('/api/docs/json', (req: Request, res: Response) => {
-    res.json({
-      openapi: '3.0.0',
-      info: {
-        title: 'Hệ thống Quản lý Sinh viên - PostgreSQL & NestJS API Specs',
-        version: '1.0.0',
-        description: 'OpenAPI Swagger Spec vi cơ sY dữ liệu PostgreSQL Cloud SQL cho các dch vụ Quản lý Sinh viên, Điểm GPA, Rèn luyện, Thời khóa biểu',
-      },
-      paths: {
-        '/api/auth/login': {
-          post: {
-            summary: 'Đăng nhập hệ thống bằng Mã Sinh Viên / Username',
-            responses: { 200: { description: 'Trả về JWT Token và Role' } }
-          }
-        },
-        '/api/students': {
-          get: {
-            summary: 'Lấy danh sách hồ sơ sinh viên từ PostgreSQL (Phân trang, Lọc theo Khoa, Lớp)',
-            responses: { 200: { description: 'Danh sách sinh viên' } }
-          },
-          post: {
-            summary: 'Thêm mới sinh viên',
-            responses: { 201: { description: 'Tạo thành công' } }
-          }
-        },
-        '/api/grades/import': {
-          post: {
-            summary: 'Import bảng điểm sinh viên từ Excel (.xlsx) vào PostgreSQL',
-            responses: { 200: { description: 'Thành công' } }
-          }
-        },
-        '/api/training/comment': {
-          put: {
-            summary: 'Giảng viên nhập nhận xét và điểm rèn luyện',
-            responses: { 200: { description: 'Cập nhật thành công' } }
-          }
-        },
-        '/api/schedule': {
-          get: {
-            summary: 'Xem thời khóa biểu theo học kỳ và năm học',
-            responses: { 200: { description: 'Lịch học sinh viên' } }
-          }
-        },
-        '/api/retakes/register': {
-          post: {
-            summary: 'Đăng ký thi lại / học lại trực tuyến',
-            responses: { 201: { description: 'Đăng ký thành công' } }
-          }
-        }
-      }
-    });
-  });
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -2274,6 +2373,22 @@ async function startServer() {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
+  // Centralized error middleware (maps ServiceUnavailableError -> 503)
+  app.use((err: any, _req: Request, res: Response, _next: express.NextFunction) => {
+    if (err instanceof ServiceUnavailableError || err?.code === 'SERVICE_UNAVAILABLE') {
+      return res.status(503).json({
+        success: false,
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Cơ sở dữ liệu hiện không khả dụng. Vui lòng thử lại sau.',
+      });
+    }
+    console.error('[Server] Unhandled error:', err?.message || err);
+    return res.status(500).json({
+      success: false,
+      message: process.env.NODE_ENV === 'production' ? 'Lỗi nội bộ máy chủ.' : err?.message || 'Lỗi nội bộ máy chủ.',
+    });
+  });
+
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`[Server] Express + PostgreSQL backend running on http://localhost:${PORT}`);
   });

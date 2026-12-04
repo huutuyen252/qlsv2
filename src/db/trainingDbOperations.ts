@@ -398,8 +398,11 @@ export function initSeedData() {
   saveToDisk();
 }
 
-// Lưu trữ bền vững ra đĩa
+// Lưu trữ bền vững ra đĩa (bị vô hiệu hóa ở chế độ production)
 export function saveToDisk() {
+  if (process.env.NODE_ENV === 'production') {
+    return;
+  }
   try {
     const payload = {
       policies,
@@ -423,8 +426,11 @@ export function saveToDisk() {
   }
 }
 
-// Tải dữ liệu từ đĩa
+// Tải dữ liệu từ đĩa (bị vô hiệu hóa ở chế độ production)
 export function loadFromDisk() {
+  if (process.env.NODE_ENV === 'production') {
+    return;
+  }
   try {
     if (fs.existsSync(TRAINING_STORE_PATH)) {
       const raw = fs.readFileSync(TRAINING_STORE_PATH, 'utf-8');
