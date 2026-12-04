@@ -26,14 +26,52 @@ import {
   createAppeal,
   resolveAppeal,
   trainingEventBus,
+  syncStudentInTrainingStore,
+  syncStaffNameInTrainingStore,
+  cleanupStudentInTrainingStore,
+  reconcileTrainingStoreWithStudents,
 } from '../db/trainingDbOperations';
-import { getAllSinhVien } from '../db/dbOperations';
+import {
+  getAllSinhVien,
+  upsertRenLuyen,
+  registerTrainingStoreSyncHooks,
+} from '../db/dbOperations';
 import {
   requirePortalAuth,
   requirePortalPermission,
   requirePortalRoles,
   PortalAuthRequest,
 } from '../middleware/portalAuth';
+
+// Decoupled adapter bridge: preserves runtime sync between core DB and Frozen Training Point store with 0 circular imports
+registerTrainingStoreSyncHooks({
+  syncStudent: syncStudentInTrainingStore,
+  syncStaffName: syncStaffNameInTrainingStore,
+  cleanupStudent: cleanupStudentInTrainingStore,
+  reconcileStudents: reconcileTrainingStoreWithStudents,
+});
+
+trainingEventBus.on('score.monthly.updated', (account: any) => {
+  if (!account?.studentCode) return;
+  void upsertRenLuyen({
+    id: `rl-${account.studentCode}-${account.month}-${account.year}`,
+    maSV: account.studentCode,
+    hoTenSV: account.studentName,
+    lop: account.classId,
+    thang: account.month,
+    nam: account.year,
+    namHoc: account.academicYear,
+    diemRL: account.totalOfficialScore,
+    xepLoai: account.classification,
+    nhanXet: `Đánh giá rèn luyện tự động theo quy chế 3 nhóm điểm (I: ${account.cat1Recognized}, II: ${account.cat2Recognized}, III: ${account.cat3Recognized})`,
+    nguoiDanhGia: 'Hệ thống Quản lý Rèn luyện TDNU',
+    ngayDanhGia: new Date().toISOString().split('T')[0],
+    diemMuc1: account.cat1Recognized,
+    diemMuc2: account.cat2Recognized,
+    diemMuc3: account.cat3Recognized,
+    hocKy: account.semester,
+  }).catch(() => {});
+});
 
 export const trainingPointRouter = Router();
 

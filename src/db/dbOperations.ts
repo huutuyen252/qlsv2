@@ -1973,16 +1973,17 @@ export async function createAuditLog(entry: {
   return newLog;
 }
 
-export async function clearAuditLogs(): Promise<void> {
-  memoryAuditLogs = [];
-  saveToDisk();
-  if (pool) {
-    try {
-      await pool.query(`DELETE FROM "audit_logs"`);
-    } catch (e) {
-      console.warn('[DB] Error clearing audit logs:', e);
-    }
-  }
+export interface TrainingStoreSyncHooks {
+  syncStudent: (maSV: string, patch: { hoTen?: string; lop?: string }) => { updatedCount: number };
+  syncStaffName: (oldFullName: string, newFullName: string) => { updatedCount: number };
+  cleanupStudent: (maSV: string) => void;
+  reconcileStudents: (students: Array<{ maSV: string; hoTen?: string; lop?: string }>) => { updatedCount: number };
+}
+
+let trainingStoreSyncHooks: TrainingStoreSyncHooks | null = null;
+
+export function registerTrainingStoreSyncHooks(hooks: TrainingStoreSyncHooks): void {
+  trainingStoreSyncHooks = hooks;
 }
 
 // ============================================================================
@@ -2404,11 +2405,10 @@ export async function syncStudentAcrossTables(
     saveToDisk();
   }
 
-  // 4. Sync Training Point module storage (.training_point_storage.json)
-  if (hasHoTen || hasLop) {
+  // 4. Sync Training Point module storage via decoupled hook
+  if ((hasHoTen || hasLop) && trainingStoreSyncHooks) {
     try {
-      const { syncStudentInTrainingStore } = await import('./trainingDbOperations');
-      const res = syncStudentInTrainingStore(maSV, { hoTen: patch.hoTen, lop: patch.lop });
+      const res = trainingStoreSyncHooks.syncStudent(maSV, { hoTen: patch.hoTen, lop: patch.lop });
       counts.trainingEngine = res.updatedCount;
     } catch (err) {
       console.warn('[SyncStudent] Error syncing training store:', err);
@@ -2506,12 +2506,13 @@ export async function syncStaffNameAcrossTables(
     saveToDisk();
   }
 
-  try {
-    const { syncStaffNameInTrainingStore } = await import('./trainingDbOperations');
-    const trRes = syncStaffNameInTrainingStore(cleanOld, cleanNew);
-    counts.trainingEngine = trRes.updatedCount;
-  } catch (err) {
-    console.warn('[SyncStaff] Error syncing training store:', err);
+  if (trainingStoreSyncHooks) {
+    try {
+      const trRes = trainingStoreSyncHooks.syncStaffName(cleanOld, cleanNew);
+      counts.trainingEngine = trRes.updatedCount;
+    } catch (err) {
+      console.warn('[SyncStaff] Error syncing training store:', err);
+    }
   }
 
   return counts;
@@ -2542,11 +2543,12 @@ export async function deleteStudentCascadeCore(maSV: string): Promise<void> {
   memoryThoiKhoaBieu = memoryThoiKhoaBieu.filter((t) => t.maSV?.trim().toLowerCase() !== clean);
   saveToDisk();
 
-  try {
-    const { cleanupStudentInTrainingStore } = await import('./trainingDbOperations');
-    cleanupStudentInTrainingStore(maSV);
-  } catch (err) {
-    console.warn('[DeleteStudentCascade] Error cleaning up training store:', err);
+  if (trainingStoreSyncHooks) {
+    try {
+      trainingStoreSyncHooks.cleanupStudent(maSV);
+    } catch (err) {
+      console.warn('[DeleteStudentCascade] Error cleaning up training store:', err);
+    }
   }
 }
 
@@ -2812,15 +2814,16 @@ export async function reconcileCoreTablesWithCanonical(): Promise<{
     repaired.trainingEngine += c.trainingEngine;
   }
 
-  // Reconcile training engine storage in bulk as a safety net
-  try {
-    const { reconcileTrainingStoreWithStudents } = await import('./trainingDbOperations');
-    const tr = reconcileTrainingStoreWithStudents(
-      students.map((s: any) => ({ maSV: s.maSV, hoTen: s.hoTen, lop: s.lop }))
-    );
-    repaired.trainingEngine += tr.updatedCount;
-  } catch (err) {
-    console.warn('[Reconcile] Training store reconciliation skipped:', err);
+  // Reconcile training engine storage in bulk via decoupled hook
+  if (trainingStoreSyncHooks) {
+    try {
+      const tr = trainingStoreSyncHooks.reconcileStudents(
+        students.map((s: any) => ({ maSV: s.maSV, hoTen: s.hoTen, lop: s.lop }))
+      );
+      repaired.trainingEngine += tr.updatedCount;
+    } catch (err) {
+      console.warn('[Reconcile] Training store reconciliation skipped:', err);
+    }
   }
 
   // Reconcile every canonical subject across grades, schedule, retakes, attendance, examNotices

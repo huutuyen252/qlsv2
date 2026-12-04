@@ -623,31 +623,7 @@ export function calculateStudentMonthlyScore(
 
   saveToDisk();
 
-  // Đồng bộ kết quả tính toán sang bảng ren_luyen truyền thống để tương thích ngược 100% với Dashboard & Báo cáo
-  try {
-    import('./dbOperations').then(({ upsertRenLuyen }) => {
-      upsertRenLuyen({
-        id: `rl-${studentCode}-${month}-${year}`,
-        maSV: studentCode,
-        hoTenSV: account.studentName,
-        lop: account.classId,
-        thang: month,
-        nam: year,
-        namHoc: account.academicYear,
-        diemRL: account.totalOfficialScore,
-        xepLoai: account.classification,
-        nhanXet: `Đánh giá rèn luyện tự động theo quy chế 3 nhóm điểm (I: ${account.cat1Recognized}, II: ${account.cat2Recognized}, III: ${account.cat3Recognized})`,
-        nguoiDanhGia: 'Hệ thống Quản lý Rèn luyện TDNU',
-        ngayDanhGia: new Date().toISOString().split('T')[0],
-        diemMuc1: account.cat1Recognized,
-        diemMuc2: account.cat2Recognized,
-        diemMuc3: account.cat3Recognized,
-        hocKy: account.semester,
-      }).catch(() => {});
-    }).catch(() => {});
-  } catch {}
-
-  // Phát tín hiệu Realtime
+  // Phát tín hiệu Realtime (đồng bộ sang bảng ren_luyen được đăng ký tại tầng adapter trainingPointRoutes)
   trainingEventBus.emit('score.monthly.updated', account);
 
   return account;

@@ -2,7 +2,6 @@ import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { User, UserRole, ThoiKhoaBieu, ThiLaiHocLai, SinhVien, MonHoc, DiemDanh, ThongBaoKiemTra } from '../types';
 import { apiService } from '../services/apiService';
-import { verifyPassword } from '../utils/security';
 import { getAcademicPeriod } from '../utils/academicCalendar';
 import { useTheme } from '../context/ThemeContext';
 import {
@@ -237,17 +236,6 @@ export const Header: React.FC<HeaderProps> = ({
       setErrorMsg('Vui lòng nhập mật khẩu cũ!');
       return;
     }
-    const currentStoredPw =
-      (currentUser.password && currentUser.password.trim()) ||
-      (currentUser.role === 'ADMIN'
-        ? 'admin123'
-        : currentUser.role === 'LECTURER'
-        ? 'gv123'
-        : '123456');
-    if (!verifyPassword(oldPassword.trim(), currentStoredPw)) {
-      setErrorMsg('Mật khẩu cũ không chính xác. Vui lòng kiểm tra lại!');
-      return;
-    }
     if (!newPassword.trim() || newPassword.trim().length < 4) {
       setErrorMsg('Mật khẩu mới phải có ít nhất 4 ký tự!');
       return;
@@ -259,7 +247,10 @@ export const Header: React.FC<HeaderProps> = ({
     setIsSubmitting(true);
     try {
       if (onUpdateUser) {
-        const res = await onUpdateUser(currentUser.id, { password: newPassword.trim() });
+        const res = await onUpdateUser(currentUser.id, {
+          currentPassword: oldPassword.trim(),
+          password: newPassword.trim(),
+        } as Partial<User>);
         if (res.success) {
           if (showToast) showToast('Đổi mật khẩu thành công!');
           setIsChangePasswordModalOpen(false);

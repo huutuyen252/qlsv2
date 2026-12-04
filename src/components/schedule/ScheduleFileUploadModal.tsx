@@ -177,6 +177,11 @@ export const ScheduleFileUploadModal: React.FC<ScheduleFileUploadModalProps> = (
         namHoc: targetNamHoc,
         schedules: selectedItems,
       });
+      if (!res.success) {
+        setParseError(res.message || 'Không thể lưu thời khóa biểu lên máy chủ.');
+        setIsSubmitting(false);
+        return;
+      }
       showToast(res.message || 'Nhập thời khóa biểu thành công');
       setIsSubmitting(false);
       onUploadSuccess();

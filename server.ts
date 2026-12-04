@@ -644,7 +644,7 @@ async function startServer() {
       if (!authUser || (authUser.role !== 'ADMIN' && !isSelf)) {
         return res.status(403).json({ success: false, message: 'Bạn không có quyền chỉnh sửa tài khoản này.' });
       }
-      const { username, fullName, email, password, plainPassword, faculty, studentCode, role, status, permissions, avatar } = req.body;
+      const { username, fullName, email, currentPassword, password, plainPassword, faculty, studentCode, role, status, permissions, avatar } = req.body;
       if (authUser.role !== 'ADMIN' && (role !== undefined || status !== undefined || permissions !== undefined)) {
         return res.status(403).json({ success: false, message: 'Chỉ Quản trị viên mới có quyền thay đổi vai trò hoặc trạng thái.' });
       }
@@ -663,6 +663,21 @@ async function startServer() {
       if (fullName !== undefined) updateData.fullName = fullName.trim();
       if (email !== undefined) updateData.email = email.trim();
       if (password !== undefined && password.trim() !== '') {
+        if (currentPassword !== undefined) {
+          const storedPassword =
+            (existingUser.password && existingUser.password.trim()) ||
+            (existingUser.role === 'ADMIN'
+              ? 'admin123'
+              : existingUser.role === 'LECTURER'
+              ? 'gv123'
+              : '123456');
+          if (!verifyPassword(String(currentPassword).trim(), storedPassword)) {
+            return res.status(400).json({
+              success: false,
+              message: 'Mật khẩu cũ không chính xác. Vui lòng kiểm tra lại!',
+            });
+          }
+        }
         const p = password.trim();
         updateData.password = hashPassword(p);
         updateData.plainPassword = null;
@@ -2394,8 +2409,9 @@ async function startServer() {
   });
 }
 startServer().catch((error) => {
-  console.error('[Server] Không thể khởi động do PostgreSQL chưa sẵn sàng.');
-  console.error(error instanceof Error ? error.message : error);
-  process.exitCode = 1;
+  const msg = error instanceof Error ? error.message : String(error);
+  console.error('[Server] Khởi động thất bại:', msg);
+  process.exit(1);
 });
+
 

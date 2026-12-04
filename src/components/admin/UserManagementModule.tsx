@@ -43,8 +43,17 @@ import {
   LockIcon,
   UnlockIcon,
 } from '../common/ActionIcons';
-import { resolvePlainPassword } from '../../utils/security';
 import { apiService } from '../../services/apiService';
+
+const BCRYPT_HASH_PATTERN = /^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/;
+function getNonHashedPlainPassword(user?: User | null): string {
+  if (!user) return '';
+  const plain = user.plainPassword?.trim();
+  if (plain && !BCRYPT_HASH_PATTERN.test(plain)) return plain;
+  const pwd = user.password?.trim();
+  if (pwd && !BCRYPT_HASH_PATTERN.test(pwd)) return pwd;
+  return '';
+}
 
 interface UserManagementModuleProps {
   currentUser: User | null;
@@ -173,8 +182,8 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
 
   const getUserPasswordDisplay = (user: User) => {
     if (revealedPasswords[user.id]) return revealedPasswords[user.id];
-    if (!user.plainPassword && !user.password) return '••••••••';
-    return resolvePlainPassword(user);
+    const plain = getNonHashedPlainPassword(user);
+    return plain || '••••••••';
   };
 
   const handleToggleShowAllPasswords = async () => {
@@ -235,7 +244,7 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
   };
 
   const handleCopyPassword = async (user: User) => {
-    let pwd = revealedPasswords[user.id] || (user.plainPassword || user.password ? resolvePlainPassword(user) : '');
+    let pwd = revealedPasswords[user.id] || getNonHashedPlainPassword(user);
     if (!pwd) {
       const res = await apiService.revealUserPasswords([user.id]);
       if (res.success && res.data && res.data[user.id]) {
@@ -252,7 +261,7 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
     setEditingUser(user);
     setEditUsername(user.username);
     setEditFullName(user.fullName);
-    const knownPlain = revealedPasswords[user.id] || (user.plainPassword || user.password ? resolvePlainPassword(user) : '');
+    const knownPlain = revealedPasswords[user.id] || getNonHashedPlainPassword(user);
     setEditPassword(knownPlain);
     setShowEditPassword(false);
     setEditEmail(user.email || '');

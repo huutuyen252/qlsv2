@@ -3,7 +3,6 @@ import {
   History,
   Search,
   Download,
-  Trash2,
   RefreshCw,
   AlertCircle,
   Clock,
@@ -39,13 +38,10 @@ export const AdminAuditLogsModule: React.FC<AdminAuditLogsModuleProps> = ({ curr
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [filterAction, setFilterAction] = useState<string>('ALL');
   const [filterStatus, setFilterStatus] = useState<string>('ALL');
-  const [isClearing, setIsClearing] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
-  // Inspector modal & Clear confirmation modal states (Zero window.confirm)
+  // Inspector modal states
   const [inspectingLog, setInspectingLog] = useState<AuditLogEntry | null>(null);
-  const [isClearModalOpen, setIsClearModalOpen] = useState<boolean>(false);
-  const [confirmClearInput, setConfirmClearInput] = useState<string>('');
   const [copiedDetail, setCopiedDetail] = useState<boolean>(false);
 
   // Pagination states
@@ -71,31 +67,6 @@ export const AdminAuditLogsModule: React.FC<AdminAuditLogsModuleProps> = ({ curr
   useEffect(() => {
     fetchLogs();
   }, [fetchLogs]);
-
-  // High-Security Clear Execution (No window.confirm)
-  const handleConfirmClearLogs = async () => {
-    if (confirmClearInput.trim().toUpperCase() !== 'XAC NHAN XOA NHAT KY') {
-      setFeedback({ type: 'error', message: 'Chuỗi xác thực không khớp. Vui lòng nhập đúng!' });
-      return;
-    }
-
-    setIsClearing(true);
-    try {
-      const res = await apiService.clearAuditLogs();
-      if (res.success) {
-        setFeedback({ type: 'success', message: 'Đã dọn dẹp toàn bộ nhật ký hệ thống thành công!' });
-        setIsClearModalOpen(false);
-        setConfirmClearInput('');
-        await fetchLogs(true);
-      } else {
-        setFeedback({ type: 'error', message: res.message || 'Lỗi khi xóa nhật ký' });
-      }
-    } catch {
-      setFeedback({ type: 'error', message: 'Lỗi kết nối máy chủ khi xóa nhật ký' });
-    } finally {
-      setIsClearing(false);
-    }
-  };
 
   // Filtered logs
   const filteredLogs = useMemo(() => {
@@ -328,18 +299,13 @@ export const AdminAuditLogsModule: React.FC<AdminAuditLogsModuleProps> = ({ curr
             </button>
 
             {currentUser?.role === 'ADMIN' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setConfirmClearInput('');
-                  setIsClearModalOpen(true);
-                }}
-                disabled={isClearing || logs.length === 0}
-                className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/40 text-rose-700 dark:text-rose-300 font-semibold text-xs rounded border border-rose-200 dark:border-rose-900/60 flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              <span
+                title="Nhật ký kiểm toán được bảo vệ theo chính sách bất biến (append-only)"
+                className="px-2.5 py-1.5 bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 font-semibold text-xs rounded border border-slate-200 dark:border-slate-700 inline-flex items-center gap-1.5"
               >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Dọn dẹp nhật ký</span>
-              </button>
+                <Shield className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>Bất biến (Append-only)</span>
+              </span>
             )}
           </div>
         }
@@ -765,82 +731,6 @@ export const AdminAuditLogsModule: React.FC<AdminAuditLogsModuleProps> = ({ curr
                 className="px-4 py-1.5 text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded border border-slate-300 dark:border-slate-700 transition-colors cursor-pointer"
               >
                 Đóng
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* HIGH-SECURITY CLEAR MODAL (Zero window.confirm) */}
-      {isClearModalOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs animate-in fade-in duration-150"
-        >
-          <div className="bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-900/80 rounded-md p-6 max-w-md w-full shadow-2xl space-y-4">
-            <div className="flex items-start justify-between">
-              <div className="flex items-center gap-2 text-rose-600 dark:text-rose-400">
-                <AlertTriangle className="w-5 h-5 shrink-0" />
-                <h3 className="text-sm font-bold uppercase tracking-wider">
-                  Xác Nhận Dọn Dẹp Nhật Ký Hệ Thống
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsClearModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 rounded"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-              Bạn đang yêu cầu xóa toàn bộ lịch sử truy cập và nhật ký kiểm toán hệ thống. Hành động này
-              sẽ dọn sạch dữ liệu audit log và không thể hoàn tác. Để tiếp tục, vui lòng nhập chính xác
-              chuỗi ký tự bên dưới:
-            </p>
-
-            <div className="p-2.5 rounded bg-rose-100/60 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-900 text-center">
-              <span className="font-mono text-xs font-bold text-rose-700 dark:text-rose-300 select-all tracking-wider">
-                XAC NHAN XOA NHAT KY
-              </span>
-            </div>
-
-            <div>
-              <input
-                type="text"
-                placeholder="Nhập chính xác chuỗi ở trên để xác nhận..."
-                value={confirmClearInput}
-                onChange={(e) => setConfirmClearInput(e.target.value)}
-                className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded text-slate-900 dark:text-white font-mono focus:outline-none focus:ring-1 focus:ring-rose-500"
-              />
-            </div>
-
-            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => setIsClearModalOpen(false)}
-                className="px-3.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 rounded border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
-              >
-                Hủy bỏ
-              </button>
-
-              <button
-                type="button"
-                disabled={
-                  isClearing ||
-                  confirmClearInput.trim().toUpperCase() !== 'XAC NHAN XOA NHAT KY'
-                }
-                onClick={handleConfirmClearLogs}
-                className="px-4 py-1.5 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-40 disabled:cursor-not-allowed rounded shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
-              >
-                {isClearing ? (
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Trash2 className="w-3.5 h-3.5" />
-                )}
-                <span>{isClearing ? 'Đang dọn dẹp...' : 'Xác Nhận Xóa'}</span>
               </button>
             </div>
           </div>

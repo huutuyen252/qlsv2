@@ -553,24 +553,84 @@ export const apiService = {
   },
   async uploadScheduleFile(payload: { fileName: string; fileType: string; fileContent?: string; schedules?: any[]; lop?: string; hocKy?: string; namHoc?: string }): Promise<{ success: boolean; message: string; parsedCount?: number; data?: ThoiKhoaBieu[] }> {
     try {
-      const res = await authFetch(`${API_BASE}/tkb/upload`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      return await res.json();
+      const items = Array.isArray(payload.schedules) ? payload.schedules : [];
+      if (items.length === 0) {
+        return { success: false, message: 'Không có bản ghi thời khóa biểu hợp lệ để nhập' };
+      }
+      const created: ThoiKhoaBieu[] = [];
+      let failedCount = 0;
+      for (const item of items) {
+        const thu = Number(item.thu || 2);
+        const tietBatDau = Number(item.tietBatDau || 1);
+        const soTiet = Number(item.soTiet || 3);
+        const phongHoc = item.phongHoc || item.phong || 'A2-201';
+        const body = {
+          ...item,
+          lop: item.lop || payload.lop || '',
+          hocKy: item.hocKy || payload.hocKy || 'HK1',
+          namHoc: item.namHoc || payload.namHoc || '2025-2026',
+          applyToClass: Boolean(item.lop || payload.lop) && !item.maSV,
+          phongHoc,
+          lichHoc:
+            Array.isArray(item.lichHoc) && item.lichHoc.length > 0
+              ? item.lichHoc
+              : [{ thu, tietBatDau, soTiet, phong: phongHoc }],
+        };
+        const res = await authFetch(`${API_BASE}/schedule`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const json = await res.json();
+        if (res.ok && json?.success) {
+          if (Array.isArray(json.data)) created.push(...json.data);
+          else if (json.data) created.push(json.data);
+        } else {
+          failedCount++;
+        }
+      }
+      if (created.length === 0) {
+        return { success: false, message: 'Không thể lưu thời khóa biểu lên máy chủ' };
+      }
+      return {
+        success: true,
+        message:
+          failedCount > 0
+            ? `Đã nhập ${created.length} bản ghi thời khóa biểu (${failedCount} mục bỏ qua)`
+            : `Đã nhập thành công ${created.length} bản ghi thời khóa biểu vào PostgreSQL`,
+        parsedCount: created.length,
+        data: created,
+      };
     } catch {
       return { success: false, message: 'Upload & parse file thời khóa biểu thất bại' };
     }
   },
   async importScheduleExcel(schedules: any[]): Promise<{ success: boolean; message: string; importedCount?: number }> {
     try {
-      const res = await authFetch(`${API_BASE}/schedule/import`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ schedules }),
-      });
-      return await res.json();
+      if (!Array.isArray(schedules) || schedules.length === 0) {
+        return { success: false, message: 'Danh sách thời khóa biểu trống' };
+      }
+      let importedCount = 0;
+      for (const item of schedules) {
+        if (!item?.maMH || !item?.tenMH) continue;
+        const res = await authFetch(`${API_BASE}/schedule`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(item),
+        });
+        const json = await res.json();
+        if (res.ok && json?.success) {
+          importedCount += Array.isArray(json.data) ? json.data.length : 1;
+        }
+      }
+      if (importedCount === 0) {
+        return { success: false, message: 'Import thời khóa biểu từ Excel thất bại' };
+      }
+      return {
+        success: true,
+        message: `Import thành công ${importedCount} bản ghi thời khóa biểu vào PostgreSQL!`,
+        importedCount,
+      };
     } catch {
       return { success: false, message: 'Import thời khóa biểu từ Excel thất bại' };
     }
@@ -984,14 +1044,6 @@ export const apiService = {
       return await res.json();
     } catch {
       return { success: false };
-    }
-  },
-  async clearAuditLogs(): Promise<{ success: boolean; message: string }> {
-    try {
-      const res = await authFetch(`${API_BASE}/audit-logs`, { method: 'DELETE' });
-      return await res.json();
-    } catch {
-      return { success: false, message: 'Lỗi khi xóa nhật ký hệ thống' };
     }
   },
   async getIdMappings(): Promise<{ success: boolean; data: any[]; count: number }> {
