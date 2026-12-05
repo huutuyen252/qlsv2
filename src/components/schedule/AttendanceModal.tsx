@@ -93,11 +93,17 @@ export const AttendanceModal: React.FC<AttendanceModalProps> = ({
 
   if (!isOpen) return null;
 
-  const availableSubjects = Array.from(new Set(schedule.map((s) => s.maMH))).map((maMH) => {
+  const availableSubjects = Array.from(
+    new Set([
+      ...schedule.map((s) => s.maMH).filter(Boolean),
+      ...attendanceList.map((a) => a.maMH).filter(Boolean),
+    ])
+  ).map((maMH) => {
     const item = schedule.find((s) => s.maMH === maMH);
+    const attItem = attendanceList.find((a) => a.maMH === maMH);
     return {
       maMH,
-      tenMH: item?.tenMH || maMH,
+      tenMH: item?.tenMH || attItem?.tenMH || maMH,
       soTinChi: item?.soTinChi || 3,
       giangVien: item?.giangVien || '',
     };
@@ -163,20 +169,30 @@ export const AttendanceModal: React.FC<AttendanceModalProps> = ({
   };
 
   const studentAbsenceSummaries = students.map((sv) => {
-    const studentSchedules = schedule.filter(
-      (s) =>
-        (!s.maSV || s.maSV.toLowerCase() === sv.maSV.toLowerCase()) &&
-        (!s.lop || s.lop === sv.lop)
+    const svCode = sv.maSV.trim().toLowerCase();
+    const svLop = (sv.lop || '').trim().toLowerCase();
+    const studentSchedules = schedule.filter((s) => {
+      const schCode = (s.maSV || '').trim().toLowerCase();
+      const schLop = (s.lop || '').trim().toLowerCase();
+      const matchStudent = !schCode || schCode === 'all' || schCode === svCode;
+      const matchClass = !schLop || schLop === 'all' || schLop === svLop;
+      return matchStudent && matchClass;
+    });
+    const studentAttendance = attendanceList.filter(
+      (a) => (a.maSV || '').trim().toLowerCase() === svCode
     );
-    const uniqueSubjects = Array.from(new Set(studentSchedules.map((s) => s.maMH)));
+    const uniqueSubjects = Array.from(
+      new Set([
+        ...studentSchedules.map((s) => s.maMH).filter(Boolean),
+        ...studentAttendance.map((a) => a.maMH).filter(Boolean),
+      ])
+    );
 
     const subjectSummaries = uniqueSubjects.map((maMH) => {
       const schItem = studentSchedules.find((s) => s.maMH === maMH);
       const credits = schItem?.soTinChi || 3;
       const totalPeriods = credits * 15;
-      const svRecords = attendanceList.filter(
-        (a) => a.maSV.toLowerCase() === sv.maSV.toLowerCase() && a.maMH === maMH
-      );
+      const svRecords = studentAttendance.filter((a) => a.maMH === maMH);
       const totalMissed = svRecords.reduce((sum, r) => sum + (r.soTietNghi || 0), 0);
       const percentage = totalPeriods > 0 ? (totalMissed / totalPeriods) * 100 : 0;
 
@@ -189,7 +205,7 @@ export const AttendanceModal: React.FC<AttendanceModalProps> = ({
 
       return {
         maMH,
-        tenMH: schItem?.tenMH || maMH,
+        tenMH: schItem?.tenMH || svRecords[0]?.tenMH || maMH,
         soTinChi: credits,
         totalPeriods,
         totalMissed,

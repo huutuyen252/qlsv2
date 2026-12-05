@@ -119,6 +119,7 @@ export default function App() {
   const [activeSemester, setActiveSemester] = useState<string>(() => getAcademicPeriod().code);
   const [isLoginModalOpen, setIsLoginModalOpen] = useState<boolean>(false);
   const [selectedFullProfile, setSelectedFullProfile] = useState<{ maSV: string; tab?: ProfileTabKey } | null>(null);
+  const [openAttendanceTrigger, setOpenAttendanceTrigger] = useState<number>(0);
 
   // Core Database States
   const [users, setUsers] = useState<User[]>(INITIAL_USERS);
@@ -163,9 +164,14 @@ export default function App() {
 
   // Handle navigation across all modules and update browser address bar
   const handleNavigate = (view: string, adminTab?: string) => {
-    const canonicalView = view === 'retake' ? 'retakes' : view;
+    const isAttendanceRequest = view === 'attendance';
+    const canonicalView =
+      view === 'retake' ? 'retakes' : isAttendanceRequest ? 'schedule' : view;
     if (canonicalView !== 'student-detail') {
       setSelectedFullProfile(null);
+    }
+    if (isAttendanceRequest) {
+      setOpenAttendanceTrigger((prev) => prev + 1);
     }
     if (adminTab) {
       setAdminSubTab(adminTab);
@@ -1054,9 +1060,8 @@ export default function App() {
 
             {currentView !== 'users' && adminSubTab === 'admin-import' && (
               <ImportWizard
-                onSuccess={async (dataType, count) => {
+                onSuccess={async () => {
                   await loadAllData();
-                  showToast(`Đã import ${count} bản ghi dữ liệu thành công!`);
                 }}
                 showToast={showToast}
               />
@@ -1290,6 +1295,8 @@ export default function App() {
                       userRole={currentUser?.role || 'STUDENT'}
                       userPermissions={currentUser?.permissions}
                       currentStudentCode={currentStudentCode}
+                      currentUserFullName={currentUser?.fullName}
+                      openAttendanceTrigger={openAttendanceTrigger}
                       onAddSchedule={handleAddSchedule}
                       onUpdateSchedule={handleUpdateSchedule}
                       onImportSchedule={handleImportScheduleExcel}

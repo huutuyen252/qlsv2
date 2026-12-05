@@ -50,8 +50,23 @@ import {
   upsertStudentOrganizationsInline,
 } from '../db/profileExpansionStore';
 import { StudentFullProfileResponse, User } from '../types';
+import { isServiceUnavailableError } from '../db/index';
 
 export const studentProfileRouter = Router();
+
+function sendProfileRouteError(res: Response, err: any, fallbackStatus: number = 400, fallbackMessage?: string) {
+  if (isServiceUnavailableError(err)) {
+    return res.status(503).json({
+      success: false,
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Cơ sở dữ liệu hiện không khả dụng. Vui lòng thử lại sau.',
+    });
+  }
+  return res.status(fallbackStatus).json({
+    success: false,
+    message: err?.message || fallbackMessage || 'Có lỗi xảy ra.',
+  });
+}
 
 function getIp(req: Request): string {
   const fwd = req.headers['x-forwarded-for'];
@@ -171,7 +186,7 @@ studentProfileRouter.get('/profile/catalogs', requirePortalAuth, async (_req: Po
       },
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, message: err?.message || 'Lỗi tải danh mục chuẩn.' });
+    return sendProfileRouteError(res, err, 500, 'Lỗi tải danh mục chuẩn.');
   }
 });
 
@@ -187,7 +202,7 @@ studentProfileRouter.get('/profile/communes', requirePortalAuth, async (req: Por
   } catch (err: any) {
     const msg = err?.message || 'Lỗi tải danh sách Xã/Phường/Đặc khu.';
     const statusCode = msg.includes('không tồn tại') ? 404 : 400;
-    return res.status(statusCode).json({ success: false, message: msg });
+    return sendProfileRouteError(res, err, statusCode, 'Lỗi tải danh sách Xã/Phường/Đặc khu.');
   }
 });
 
@@ -207,7 +222,7 @@ studentProfileRouter.get('/admin/administrative-units', requirePortalAuth, async
     ]);
     return res.json({ success: true, data: { units, history } });
   } catch (err: any) {
-    return res.status(500).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 500);
   }
 });
 
@@ -226,7 +241,7 @@ studentProfileRouter.post('/admin/administrative-units/reload-standard', require
     });
     return res.json({ success: true, data: result });
   } catch (err: any) {
-    return res.status(500).json({ success: false, message: err?.message || 'Không thể tải lại danh mục ĐVHC chuẩn.' });
+    return sendProfileRouteError(res, err, 500, 'Không thể tải lại danh mục ĐVHC chuẩn.');
   }
 });
 
@@ -247,7 +262,7 @@ studentProfileRouter.post('/admin/administrative-units', requirePortalRoles('ADM
     });
     return res.status(201).json({ success: true, data: saved });
   } catch (err: any) {
-    return res.status(400).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 400);
   }
 });
 
@@ -270,7 +285,7 @@ studentProfileRouter.post('/admin/administrative-units/import', requirePortalRol
     });
     return res.json({ success: true, data: result });
   } catch (err: any) {
-    return res.status(400).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 400);
   }
 });
 
@@ -300,7 +315,7 @@ studentProfileRouter.post('/admin/administrative-units/:id/merge', requirePortal
     });
     return res.json({ success: true, data: result });
   } catch (err: any) {
-    return res.status(400).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 400);
   }
 });
 
@@ -320,13 +335,17 @@ studentProfileRouter.delete('/admin/administrative-units/:id', requirePortalRole
     });
     return res.json({ success: true, message: 'Đã xóa đơn vị hành chính.' });
   } catch (err: any) {
-    return res.status(409).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 409);
   }
 });
 
 // Ethnicities
 studentProfileRouter.get('/admin/ethnicities', requirePortalAuth, async (_req, res) => {
-  res.json({ success: true, data: await getAllEthnicities() });
+  try {
+    return res.json({ success: true, data: await getAllEthnicities() });
+  } catch (err: any) {
+    return sendProfileRouteError(res, err, 500);
+  }
 });
 
 studentProfileRouter.post('/admin/ethnicities', requirePortalRoles('ADMIN'), async (req: PortalAuthRequest, res: Response) => {
@@ -334,7 +353,7 @@ studentProfileRouter.post('/admin/ethnicities', requirePortalRoles('ADMIN'), asy
     const saved = await upsertEthnicity(req.body);
     return res.status(201).json({ success: true, data: saved });
   } catch (err: any) {
-    return res.status(400).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 400);
   }
 });
 
@@ -353,7 +372,7 @@ studentProfileRouter.post('/admin/ethnicities/reload-standard', requirePortalRol
     });
     return res.json({ success: true, data: result });
   } catch (err: any) {
-    return res.status(500).json({ success: false, message: err?.message || 'Không thể tải lại danh mục dân tộc chuẩn.' });
+    return sendProfileRouteError(res, err, 500, 'Không thể tải lại danh mục dân tộc chuẩn.');
   }
 });
 
@@ -375,7 +394,7 @@ studentProfileRouter.post('/admin/ethnicities/import', requirePortalRoles('ADMIN
     }
     return res.json({ success: true, data: { imported } });
   } catch (err: any) {
-    return res.status(400).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 400);
   }
 });
 
@@ -384,13 +403,17 @@ studentProfileRouter.delete('/admin/ethnicities/:id', requirePortalRoles('ADMIN'
     await deleteEthnicity(req.params.id);
     return res.json({ success: true });
   } catch (err: any) {
-    return res.status(409).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 409);
   }
 });
 
 // Religions
 studentProfileRouter.get('/admin/religions', requirePortalAuth, async (_req, res) => {
-  res.json({ success: true, data: await getAllReligions() });
+  try {
+    return res.json({ success: true, data: await getAllReligions() });
+  } catch (err: any) {
+    return sendProfileRouteError(res, err, 500);
+  }
 });
 
 studentProfileRouter.post('/admin/religions', requirePortalRoles('ADMIN'), async (req, res) => {
@@ -398,7 +421,7 @@ studentProfileRouter.post('/admin/religions', requirePortalRoles('ADMIN'), async
     const saved = await upsertReligion(req.body);
     return res.status(201).json({ success: true, data: saved });
   } catch (err: any) {
-    return res.status(400).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 400);
   }
 });
 
@@ -417,7 +440,7 @@ studentProfileRouter.post('/admin/religions/reload-standard', requirePortalRoles
     });
     return res.json({ success: true, data: result });
   } catch (err: any) {
-    return res.status(500).json({ success: false, message: err?.message || 'Không thể tải lại danh mục tôn giáo chuẩn.' });
+    return sendProfileRouteError(res, err, 500, 'Không thể tải lại danh mục tôn giáo chuẩn.');
   }
 });
 
@@ -439,7 +462,7 @@ studentProfileRouter.post('/admin/religions/import', requirePortalRoles('ADMIN')
     }
     return res.json({ success: true, data: { imported } });
   } catch (err: any) {
-    return res.status(400).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 400);
   }
 });
 
@@ -448,13 +471,17 @@ studentProfileRouter.delete('/admin/religions/:id', requirePortalRoles('ADMIN'),
     await deleteReligion(req.params.id);
     return res.json({ success: true });
   } catch (err: any) {
-    return res.status(409).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 409);
   }
 });
 
 // Relationship Types
 studentProfileRouter.get('/admin/relationship-types', requirePortalAuth, async (_req, res) => {
-  res.json({ success: true, data: await getAllRelationshipTypes() });
+  try {
+    return res.json({ success: true, data: await getAllRelationshipTypes() });
+  } catch (err: any) {
+    return sendProfileRouteError(res, err, 500);
+  }
 });
 
 studentProfileRouter.post('/admin/relationship-types', requirePortalRoles('ADMIN'), async (req, res) => {
@@ -462,7 +489,7 @@ studentProfileRouter.post('/admin/relationship-types', requirePortalRoles('ADMIN
     const saved = await upsertRelationshipType(req.body);
     return res.status(201).json({ success: true, data: saved });
   } catch (err: any) {
-    return res.status(400).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 400);
   }
 });
 
@@ -471,13 +498,17 @@ studentProfileRouter.delete('/admin/relationship-types/:id', requirePortalRoles(
     await deleteRelationshipType(req.params.id);
     return res.json({ success: true });
   } catch (err: any) {
-    return res.status(409).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 409);
   }
 });
 
 // Organizations
 studentProfileRouter.get('/admin/organizations', requirePortalAuth, async (_req, res) => {
-  res.json({ success: true, data: await getAllOrganizations() });
+  try {
+    return res.json({ success: true, data: await getAllOrganizations() });
+  } catch (err: any) {
+    return sendProfileRouteError(res, err, 500);
+  }
 });
 
 studentProfileRouter.post('/admin/organizations', requirePortalRoles('ADMIN'), async (req, res) => {
@@ -485,7 +516,7 @@ studentProfileRouter.post('/admin/organizations', requirePortalRoles('ADMIN'), a
     const saved = await upsertOrganization(req.body);
     return res.status(201).json({ success: true, data: saved });
   } catch (err: any) {
-    return res.status(400).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 400);
   }
 });
 
@@ -494,7 +525,7 @@ studentProfileRouter.delete('/admin/organizations/:id', requirePortalRoles('ADMI
     await deleteOrganization(req.params.id);
     return res.json({ success: true });
   } catch (err: any) {
-    return res.status(409).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 409);
   }
 });
 
@@ -550,7 +581,7 @@ studentProfileRouter.post('/students/list-query', requirePortalAuth, async (req:
 
     return res.json({ success: true, data: result });
   } catch (err: any) {
-    return res.status(400).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 400);
   }
 });
 
@@ -586,7 +617,7 @@ studentProfileRouter.post('/students/builder-export', requirePortalAuth, async (
 
     return res.json({ success: true, data: result });
   } catch (err: any) {
-    return res.status(400).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 400);
   }
 });
 
@@ -603,7 +634,7 @@ studentProfileRouter.get('/students/data-quality', requirePortalAuth, async (req
     const result = await analyzeDataQuality(scopedMaSVs);
     return res.json({ success: true, data: result });
   } catch (err: any) {
-    return res.status(500).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 500);
   }
 });
 
@@ -628,7 +659,7 @@ studentProfileRouter.get('/students/:maSV/full-profile', requirePortalAuth, asyn
 
     return res.json({ success: true, data: payload });
   } catch (err: any) {
-    return res.status(500).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 500);
   }
 });
 
@@ -693,7 +724,7 @@ studentProfileRouter.put('/students/:maSV/full-profile', requirePortalAuth, asyn
     const refreshed = await buildFullProfileResponse(existingStudent.maSV, actor);
     return res.json({ success: true, data: refreshed });
   } catch (err: any) {
-    return res.status(400).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 400);
   }
 });
 
@@ -724,7 +755,7 @@ studentProfileRouter.put('/students/:maSV/addresses/inline', requirePortalAuth, 
     });
     return res.json({ success: true, data: saved });
   } catch (err: any) {
-    return res.status(400).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 400);
   }
 });
 
@@ -760,7 +791,7 @@ studentProfileRouter.post('/students/:maSV/addresses', requirePortalAuth, async 
     });
     return res.status(201).json({ success: true, data: saved });
   } catch (err: any) {
-    return res.status(400).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 400);
   }
 });
 
@@ -798,7 +829,7 @@ studentProfileRouter.post('/students/:maSV/addresses/:addressId/verify', require
     });
     return res.json({ success: true, data: updated });
   } catch (err: any) {
-    return res.status(400).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 400);
   }
 });
 
@@ -822,7 +853,7 @@ studentProfileRouter.delete('/students/:maSV/addresses/:addressId', requirePorta
     });
     return res.json({ success: true });
   } catch (err: any) {
-    return res.status(400).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 400);
   }
 });
 
@@ -855,7 +886,7 @@ studentProfileRouter.put('/students/:maSV/demographics', requirePortalAuth, asyn
     });
     return res.json({ success: true, data: saved });
   } catch (err: any) {
-    return res.status(400).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 400);
   }
 });
 
@@ -881,7 +912,7 @@ studentProfileRouter.put('/students/:maSV/family/inline', requirePortalAuth, asy
     });
     return res.json({ success: true, data: saved });
   } catch (err: any) {
-    return res.status(400).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 400);
   }
 });
 
@@ -907,7 +938,7 @@ studentProfileRouter.put('/students/:maSV/family-profile', requirePortalAuth, as
     });
     return res.json({ success: true, data: saved });
   } catch (err: any) {
-    return res.status(400).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 400);
   }
 });
 
@@ -932,7 +963,7 @@ studentProfileRouter.post('/students/:maSV/family-members', requirePortalAuth, a
     });
     return res.status(201).json({ success: true, data: saved });
   } catch (err: any) {
-    return res.status(400).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 400);
   }
 });
 
@@ -956,7 +987,7 @@ studentProfileRouter.delete('/students/:maSV/family-members/:memberId', requireP
     });
     return res.json({ success: true });
   } catch (err: any) {
-    return res.status(400).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 400);
   }
 });
 
@@ -982,7 +1013,7 @@ studentProfileRouter.put('/students/:maSV/organizations/inline', requirePortalAu
     });
     return res.json({ success: true, data: saved });
   } catch (err: any) {
-    return res.status(400).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 400);
   }
 });
 
@@ -1008,7 +1039,7 @@ studentProfileRouter.post('/students/:maSV/organizations', requirePortalAuth, as
     });
     return res.status(201).json({ success: true, data: saved });
   } catch (err: any) {
-    return res.status(400).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 400);
   }
 });
 
@@ -1021,6 +1052,6 @@ studentProfileRouter.delete('/students/:maSV/organizations/:membershipId', requi
     await deleteStudentOrganizationMembership(req.params.membershipId);
     return res.json({ success: true });
   } catch (err: any) {
-    return res.status(400).json({ success: false, message: err.message });
+    return sendProfileRouteError(res, err, 400);
   }
 });

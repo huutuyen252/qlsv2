@@ -952,27 +952,7 @@ export const apiService = {
       const json = await res.json();
       return json;
     } catch {
-      // Fallback locally
-      const item: NghiLe = {
-        id: `holiday_${Date.now()}`,
-        dipLe: data.dipLe || '',
-        tuNgay: data.tuNgay || '',
-        denNgay: data.denNgay || '',
-        ghiChu: data.ghiChu,
-        lop: data.lop || 'ALL',
-        hocKy: data.hocKy || 'ALL',
-        namHoc: data.namHoc || 'ALL',
-        createdAt: new Date().toISOString(),
-      };
-      try {
-        const cached = localStorage.getItem('cached_holidays_list');
-        const list = cached ? JSON.parse(cached) : [];
-        const next = [item, ...list];
-        localStorage.setItem('cached_holidays_list', JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      return { success: true, message: 'Đã lưu lịch nghỉ lễ', data: item };
+      return { success: false, message: 'Không thể lưu lịch nghỉ lễ do lỗi kết nối máy chủ.' };
     }
   },
   async updateHoliday(id: string, data: Partial<NghiLe>): Promise<{ success: boolean; message: string; data?: NghiLe }> {
@@ -984,17 +964,7 @@ export const apiService = {
       });
       return await res.json();
     } catch {
-      try {
-        const cached = localStorage.getItem('cached_holidays_list');
-        if (cached) {
-          const list = JSON.parse(cached);
-          const next = list.map((h: NghiLe) => (h.id === id ? { ...h, ...data } : h));
-          localStorage.setItem('cached_holidays_list', JSON.stringify(next));
-        }
-      } catch {
-        // ignore
-      }
-      return { success: true, message: 'Cập nhật lịch nghỉ lễ thành công' };
+      return { success: false, message: 'Không thể cập nhật lịch nghỉ lễ do lỗi kết nối máy chủ.' };
     }
   },
   async deleteHoliday(id: string): Promise<{ success: boolean; message: string }> {
@@ -1002,17 +972,7 @@ export const apiService = {
       const res = await authFetch(`${API_BASE}/holidays/${id}`, { method: 'DELETE' });
       return await res.json();
     } catch {
-      try {
-        const cached = localStorage.getItem('cached_holidays_list');
-        if (cached) {
-          const list = JSON.parse(cached);
-          const next = list.filter((h: NghiLe) => h.id !== id);
-          localStorage.setItem('cached_holidays_list', JSON.stringify(next));
-        }
-      } catch {
-        // ignore
-      }
-      return { success: true, message: 'Đã xóa lịch nghỉ lễ' };
+      return { success: false, message: 'Không thể xóa lịch nghỉ lễ do lỗi kết nối máy chủ.' };
     }
   },
   async clearAllData(): Promise<{ success: boolean; message: string }> {

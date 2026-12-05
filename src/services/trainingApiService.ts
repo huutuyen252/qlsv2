@@ -29,6 +29,18 @@ const authFetch = (input: RequestInfo | URL, init: RequestInit = {}) => {
   });
 };
 
+const buildQueryString = (params?: Record<string, unknown>): string => {
+  if (!params) return '';
+  const searchParams = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '') {
+      searchParams.set(key, String(value));
+    }
+  });
+  const qs = searchParams.toString();
+  return qs ? `?${qs}` : '';
+};
+
 export const trainingApiService = {
   // 1. Cấu hình quy chế & tiêu chí
   async getPolicies(): Promise<{ success: boolean; data: ScorePolicy[] }> {
@@ -81,8 +93,8 @@ export const trainingApiService = {
 
   async getOfficerAssignments(params?: { classId?: string; studentCode?: string; academicYear?: string }): Promise<{ success: boolean; data: ClassOfficerAssignment[] }> {
     try {
-      const query = new URLSearchParams(params as any).toString();
-      const res = await authFetch(`${API_BASE}/officer-assignments?${query}`);
+      const query = buildQueryString(params);
+      const res = await authFetch(`${API_BASE}/officer-assignments${query}`);
       return await res.json();
     } catch {
       return { success: false, data: [] };
@@ -104,8 +116,8 @@ export const trainingApiService = {
 
   async getCriteria(params?: { categoryId?: string; activeOnly?: boolean }): Promise<{ success: boolean; data: ScoreCriterion[] }> {
     try {
-      const query = new URLSearchParams(params as any).toString();
-      const res = await authFetch(`${API_BASE}/criteria?${query}`);
+      const query = buildQueryString(params);
+      const res = await authFetch(`${API_BASE}/criteria${query}`);
       return await res.json();
     } catch {
       return { success: false, data: [] };
@@ -182,8 +194,8 @@ export const trainingApiService = {
   // 2. Điểm tháng & Bảng điểm lớp
   async getMonthlyAccounts(params: { month: number; year: number; classId?: string; studentCode?: string }): Promise<{ success: boolean; data: MonthlyScoreAccount[]; total: number }> {
     try {
-      const query = new URLSearchParams(params as any).toString();
-      const res = await authFetch(`${API_BASE}/monthly-accounts?${query}`);
+      const query = buildQueryString(params);
+      const res = await authFetch(`${API_BASE}/monthly-accounts${query}`);
       return await res.json();
     } catch {
       return { success: false, data: [], total: 0 };
@@ -203,8 +215,8 @@ export const trainingApiService = {
   // 3. Giao dịch điểm
   async getTransactions(params?: { studentCode?: string; classId?: string; month?: number; year?: number; status?: TransactionStatus }): Promise<{ success: boolean; data: ScoreTransaction[]; total: number }> {
     try {
-      const query = new URLSearchParams(params as any).toString();
-      const res = await authFetch(`${API_BASE}/transactions?${query}`);
+      const query = buildQueryString(params);
+      const res = await authFetch(`${API_BASE}/transactions${query}`);
       return await res.json();
     } catch {
       return { success: false, data: [], total: 0 };
@@ -279,8 +291,8 @@ export const trainingApiService = {
   // 4. Khiếu nại
   async getAppeals(params?: { studentCode?: string; status?: string }): Promise<{ success: boolean; data: ScoreAppeal[]; total: number }> {
     try {
-      const query = new URLSearchParams(params as any).toString();
-      const res = await authFetch(`${API_BASE}/appeals?${query}`);
+      const query = buildQueryString(params);
+      const res = await authFetch(`${API_BASE}/appeals${query}`);
       return await res.json();
     } catch {
       return { success: false, data: [], total: 0 };

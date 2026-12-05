@@ -281,6 +281,13 @@ export const requirePortalAuth = async (
     }
     return next();
   } catch (err: any) {
+    if (err?.code === 'SERVICE_UNAVAILABLE' || err?.statusCode === 503) {
+      return res.status(503).json({
+        success: false,
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Cơ sở dữ liệu hiện không khả dụng. Vui lòng thử lại sau.',
+      });
+    }
     return res.status(401).json({
       success: false,
       message: err?.message || 'Lỗi xác thực phiên đăng nhập.',
@@ -290,38 +297,66 @@ export const requirePortalAuth = async (
 
 export const requirePortalRoles = (...roles: UserRole[]) => {
   return async (req: PortalAuthRequest, res: Response, next: NextFunction) => {
-    const user = await resolveAuthUser(req);
-    if (!user) {
+    try {
+      const user = await resolveAuthUser(req);
+      if (!user) {
+        return res.status(401).json({
+          success: false,
+          message: 'Vui lòng đăng nhập để thực hiện thao tác này.',
+        });
+      }
+      if (!roles.includes(user.role)) {
+        return res.status(403).json({
+          success: false,
+          message: 'Bạn không có quyền truy cập chức năng này.',
+        });
+      }
+      return next();
+    } catch (err: any) {
+      if (err?.code === 'SERVICE_UNAVAILABLE' || err?.statusCode === 503) {
+        return res.status(503).json({
+          success: false,
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Cơ sở dữ liệu hiện không khả dụng. Vui lòng thử lại sau.',
+        });
+      }
       return res.status(401).json({
         success: false,
-        message: 'Vui lòng đăng nhập để thực hiện thao tác này.',
+        message: err?.message || 'Lỗi xác thực phiên đăng nhập.',
       });
     }
-    if (!roles.includes(user.role)) {
-      return res.status(403).json({
-        success: false,
-        message: 'Bạn không có quyền truy cập chức năng này.',
-      });
-    }
-    return next();
   };
 };
 
 export const requirePortalPermission = (permissionKey: keyof UserPermission) => {
   return async (req: PortalAuthRequest, res: Response, next: NextFunction) => {
-    const user = await resolveAuthUser(req);
-    if (!user) {
+    try {
+      const user = await resolveAuthUser(req);
+      if (!user) {
+        return res.status(401).json({
+          success: false,
+          message: 'Vui lòng đăng nhập để thực hiện thao tác này.',
+        });
+      }
+      if (!hasPortalPermission(user, permissionKey)) {
+        return res.status(403).json({
+          success: false,
+          message: 'Tài khoản của bạn chưa được cấp quyền thực hiện thao tác này.',
+        });
+      }
+      return next();
+    } catch (err: any) {
+      if (err?.code === 'SERVICE_UNAVAILABLE' || err?.statusCode === 503) {
+        return res.status(503).json({
+          success: false,
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Cơ sở dữ liệu hiện không khả dụng. Vui lòng thử lại sau.',
+        });
+      }
       return res.status(401).json({
         success: false,
-        message: 'Vui lòng đăng nhập để thực hiện thao tác này.',
+        message: err?.message || 'Lỗi xác thực phiên đăng nhập.',
       });
     }
-    if (!hasPortalPermission(user, permissionKey)) {
-      return res.status(403).json({
-        success: false,
-        message: 'Tài khoản của bạn chưa được cấp quyền thực hiện thao tác này.',
-      });
-    }
-    return next();
   };
 };

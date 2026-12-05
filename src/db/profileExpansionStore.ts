@@ -121,9 +121,7 @@ function loadExpansionFromDisk() {
 }
 
 function saveExpansionToDisk() {
-  if (dbModule.isProductionStrictDbMode()) {
-    return;
-  }
+  dbModule.assertNoJsonFallbackInProduction('profileExpansionStore:saveExpansionToDisk');
   try {
     fs.writeFileSync(EXPANSION_STORE_PATH, JSON.stringify(memoryStore, null, 2), 'utf-8');
   } catch (err) {
@@ -3703,9 +3701,13 @@ export async function cleanupStudentExpansionData(maSV: string): Promise<void> {
       await pool.query(`DELETE FROM "student_family_members" WHERE LOWER("ma_sv") = $1`, [clean]);
       await pool.query(`DELETE FROM "student_family_profiles" WHERE LOWER("ma_sv") = $1`, [clean]);
       await pool.query(`DELETE FROM "student_organization_memberships" WHERE LOWER("ma_sv") = $1`, [clean]);
+      return;
     } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('cleanupStudentExpansionData', err);
       console.warn('[ProfileExpansion] Error cleaning up PostgreSQL expansion data:', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('cleanupStudentExpansionData:no_db');
   }
 
   const removedMemberIds = new Set(
@@ -3747,9 +3749,13 @@ export async function clearAllStudentExpansionData(): Promise<void> {
       await pool.query(`DELETE FROM "student_addresses"`);
       await pool.query(`DELETE FROM "student_demographics"`);
       await pool.query(`DELETE FROM "student_organization_memberships"`);
+      return;
     } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('clearAllStudentExpansionData', err);
       console.warn('[ProfileExpansion] Error clearing PostgreSQL student expansion data:', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('clearAllStudentExpansionData:no_db');
   }
 
   // Only clear student-bound records; NEVER alter standard DVHC, Ethnicity, Religion, or Organization catalogs

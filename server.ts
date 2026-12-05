@@ -92,6 +92,8 @@ import {
   assertProductionDatabaseConfigured,
   getDatabaseTransportSecurityInfo,
   getPoolMetrics,
+  isProductionStrictDbMode,
+  isServiceUnavailableError,
   pool as pgPool,
   ServiceUnavailableError,
 } from './src/db/index';
@@ -101,7 +103,10 @@ import {
   cleanupStudentExpansionData,
   clearAllStudentExpansionData,
 } from './src/db/profileExpansionStore';
-import { clearOperationalTrainingStudentData } from './src/db/trainingDbOperations';
+import {
+  clearOperationalTrainingStudentData,
+  initTrainingEnginePersistence,
+} from './src/db/trainingDbOperations';
 const failedLoginAttempts: Record<string, number> = {};
 
 function getReqIp(req: Request): string {
@@ -115,6 +120,20 @@ function getReqIp(req: Request): string {
   return req.socket.remoteAddress || '127.0.0.1';
 }
 
+function sendServerError(res: Response, error: any, fallbackMessage?: string) {
+  if (isServiceUnavailableError(error)) {
+    return res.status(503).json({
+      success: false,
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Cơ sở dữ liệu hiện không khả dụng. Vui lòng thử lại sau.',
+    });
+  }
+  return res.status(500).json({
+    success: false,
+    message: error?.message || fallbackMessage || 'Lỗi nội bộ máy chủ.',
+  });
+}
+
 async function startServer() {
   // Production fail-fast guards: abort startup if mandatory secrets or DB config are missing
   assertProductionAuthSecretsConfigured();
@@ -126,9 +145,13 @@ async function startServer() {
   const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
   try {
     await seedInitialDataIfNeeded();
+    await initTrainingEnginePersistence();
     await ensureProfileExpansionSchema();
     await dataSyncService.reconcileAllModules('SERVER_BOOT');
   } catch (err: any) {
+    if (isProductionStrictDbMode()) {
+      throw err;
+    }
     console.warn('[DB] Seeding/expansion/reconcile skipped:', err?.message);
   }
   app.use(express.json({ limit: '10mb' }));
@@ -352,7 +375,7 @@ async function startServer() {
         data: result,
       });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
 
@@ -444,7 +467,7 @@ async function startServer() {
       });
     } catch (error: any) {
       console.error('Login error:', error);
-      return res.status(500).json({ success: false, message: error.message || 'Lỗi xử lý đăng nhập' });
+      return sendServerError(res, error, 'Lỗi xử lý đăng nhập');
     }
   });
   app.post('/api/auth/logout', async (req: PortalAuthRequest, res: Response) => {
@@ -539,7 +562,7 @@ async function startServer() {
       });
     } catch (error: any) {
       console.error('Register error:', error);
-      return res.status(500).json({ success: false, message: error.message || 'Lỗi đăng ký tài khoản' });
+      return sendServerError(res, error, 'Lỗi đăng ký tài khoản');
     }
   });
   app.get('/api/auth/me', requirePortalAuth, async (req: PortalAuthRequest, res: Response) => {
@@ -551,7 +574,7 @@ async function startServer() {
       const { password: _pwd, plainPassword: _plainPwd, ...safeUser } = fresh as any;
       return res.json({ success: true, data: safeUser });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.get('/api/users', requirePortalRoles('ADMIN'), async (req: Request, res: Response) => {
@@ -560,7 +583,7 @@ async function startServer() {
       const sanitized = userList.map(({ password: _p, plainPassword: _pp, ...u }: any) => u);
       return res.json({ success: true, data: sanitized, total: sanitized.length });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.post('/api/users/reveal-passwords', requirePortalRoles('ADMIN'), async (req: PortalAuthRequest, res: Response) => {
@@ -633,7 +656,7 @@ async function startServer() {
       const { password: _pwd, plainPassword: _plainPwd, ...safeCreated } = created as any;
       return res.status(201).json({ success: true, message: 'Đã tạo tài khoản và cấp quyền thành công trong PostgreSQL', data: safeCreated });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.put('/api/users/:id', requirePortalAuth, async (req: PortalAuthRequest, res: Response) => {
@@ -724,7 +747,7 @@ async function startServer() {
         data: safeUpdated,
       });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.put('/api/users/:id/role', requirePortalRoles('ADMIN'), async (req: Request, res: Response) => {
@@ -752,7 +775,7 @@ async function startServer() {
       });
       return res.json({ success: true, message: `Đã cập nhật role thành ${updated?.role} và phân quyền`, data: updated });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.put('/api/users/:id/permissions', requirePortalRoles('ADMIN'), async (req: Request, res: Response) => {
@@ -768,7 +791,7 @@ async function startServer() {
       });
       return res.json({ success: true, message: 'Đã cập nhật chi tiết phân quyền người dùng', data: updated });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.put('/api/users/:id/status', requirePortalRoles('ADMIN'), async (req: Request, res: Response) => {
@@ -786,7 +809,7 @@ async function startServer() {
       }
       return res.json({ success: true, message: `Trạng thái tài khoản đã chuyfn sang: ${updated?.status}`, data: updated });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.delete('/api/users/:id', requirePortalRoles('ADMIN'), async (req: Request, res: Response) => {
@@ -805,7 +828,7 @@ async function startServer() {
       });
       return res.json({ success: true, message: 'Đã xóa tài khoản thành công khỏi CSDL PostgreSQL' });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.get('/api/students', requirePortalAuth, async (req: PortalAuthRequest, res: Response) => {
@@ -818,7 +841,7 @@ async function startServer() {
       }
       return res.json({ success: true, data: list, total: list.length });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.get('/api/students/profile', requirePortalAuth, async (req: PortalAuthRequest, res: Response) => {
@@ -842,7 +865,7 @@ async function startServer() {
       }
       return res.json({ success: true, data: student });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.post('/api/students', requirePortalPermission('canManageStudents'), async (req: Request, res: Response) => {
@@ -874,7 +897,7 @@ async function startServer() {
       res.locals.audited = true;
       return res.status(201).json({ success: true, message: 'Thêm hồ sơ sinh viên thành công vào PostgreSQL', data: created });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.put('/api/students/:maSV', requirePortalAuth, async (req: PortalAuthRequest, res: Response) => {
@@ -931,7 +954,7 @@ async function startServer() {
       );
       return res.json({ success: true, message: 'Cập nhật và đồng bộ thông tin sinh viên thành công', data: updated });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.delete('/api/students/:maSV', requirePortalRoles('ADMIN'), async (req: PortalAuthRequest, res: Response) => {
@@ -952,7 +975,7 @@ async function startServer() {
       });
       return res.json({ success: true, message: 'Xóa sinh viên thành công khỏi PostgreSQL' });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.post('/api/students/import', requirePortalPermission('canManageStudents'), async (req: Request, res: Response) => {
@@ -1038,7 +1061,7 @@ async function startServer() {
         newUsersCreated,
       });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.get('/api/storage/status', requirePortalAuth, (req: Request, res: Response) => {
@@ -1091,7 +1114,7 @@ async function startServer() {
         provider: uploadResult.provider,
       });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.post('/api/students/upload-hoso', requirePortalAuth, async (req: PortalAuthRequest, res: Response) => {
@@ -1139,7 +1162,7 @@ async function startServer() {
         provider: uploadProvider,
       });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.get('/api/grades', requirePortalAuth, async (req: PortalAuthRequest, res: Response) => {
@@ -1152,7 +1175,7 @@ async function startServer() {
       const list = await getAllDiem(targetMaSV, hocKy as string, namHoc as string);
       return res.json({ success: true, data: list });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.post('/api/grades', requirePortalPermission('canEditGrades'), async (req: Request, res: Response) => {
@@ -1184,7 +1207,7 @@ async function startServer() {
       });
       return res.json({ success: true, message: 'Cập nhật điểm thành công vào PostgreSQL', data: saved });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.delete('/api/grades/:id', requirePortalPermission('canEditGrades'), async (req: Request, res: Response) => {
@@ -1196,7 +1219,7 @@ async function startServer() {
       }
       return res.status(404).json({ success: false, message: 'Không tìm thấy bản ghi điểm để xóa' });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.post('/api/grades/import', requirePortalPermission('canEditGrades'), async (req: Request, res: Response) => {
@@ -1267,7 +1290,7 @@ async function startServer() {
         importedCount,
       });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.get('/api/grades/gpa/:maSV', requirePortalAuth, async (req: PortalAuthRequest, res: Response) => {
@@ -1334,7 +1357,7 @@ async function startServer() {
         },
       });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.get('/api/training', requirePortalAuth, async (req: PortalAuthRequest, res: Response) => {
@@ -1351,7 +1374,7 @@ async function startServer() {
       );
       return res.json({ success: true, data: list });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.put('/api/training/comment', requirePortalPermission('canEvaluateTraining'), async (req: Request, res: Response) => {
@@ -1398,7 +1421,7 @@ async function startServer() {
       const saved = await upsertRenLuyen(record);
       return res.json({ success: true, message: 'Đã cập nhật nhận xét và điểm rèn luyện vào cơ sở dữ liệu', data: saved });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
 
@@ -1443,7 +1466,7 @@ async function startServer() {
       const saved = await upsertRenLuyen(updatedRecord);
       return res.json({ success: true, message: 'Đã cập nhật điểm rèn luyện cá nhân thành công', data: saved });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
 
@@ -1457,7 +1480,7 @@ async function startServer() {
       await deleteRenLuyen(id);
       return res.json({ success: true, message: 'Đã xóa bản ghi điểm rèn luyện thành công' });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
 
@@ -1480,7 +1503,7 @@ async function startServer() {
         deletedCount: count,
       });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
 
@@ -1491,85 +1514,113 @@ async function startServer() {
         return res.status(400).json({ success: false, message: 'Dữ liệu điểm rèn luyện từ Excel không hợp lệ' });
       }
       let importedCount = 0;
+      const skippedStudentCodes: string[] = [];
+
       for (const t of training) {
-        if (t.maSV) {
-          const student = await getSinhVienByMaSV(t.maSV);
-          const m1 = Number(t.diemMuc1) || 0;
-          const m2 = Number(t.diemMuc2) || 0;
-          const m3 = Number(t.diemMuc3) || 0;
-          const points = (m1 + m2 + m3 > 0) ? (m1 + m2 + m3) : Number(t.diemRL || 80);
-          const finalPoints = Math.min(100, Math.max(0, points));
+        const cleanMaSV = String(t?.maSV ?? '').trim();
+        if (!cleanMaSV) continue;
 
-          // Xếp loại chuẩn Điều 16 Quy chế 1519/QC-TĐN
-          let xepLoai = 'Kém';
-          if (finalPoints >= 90) xepLoai = 'Xuất sắc';
-          else if (finalPoints >= 80) xepLoai = 'Tốt';
-          else if (finalPoints >= 65) xepLoai = 'Khá';
-          else if (finalPoints >= 50) xepLoai = 'Trung bình';
-          else if (finalPoints >= 35) xepLoai = 'Yếu';
-          else xepLoai = 'Kém';
+        const student = await getSinhVienByMaSV(cleanMaSV);
+        if (!student) {
+          skippedStudentCodes.push(cleanMaSV);
+          continue;
+        }
 
-          // Bóc tách tháng chuẩn xác
-          let thangVal = 8;
-          if (t.thang !== undefined && t.thang !== null && t.thang !== '') {
-            const matchMonth = String(t.thang).match(/(\d+)/);
-            if (matchMonth) {
-              thangVal = parseInt(matchMonth[1], 10);
+        const m1 = Number(t.diemMuc1) || 0;
+        const m2 = Number(t.diemMuc2) || 0;
+        const m3 = Number(t.diemMuc3) || 0;
+        const points = m1 + m2 + m3 > 0 ? m1 + m2 + m3 : Number(t.diemRL ?? 80);
+        const finalPoints = Math.min(100, Math.max(0, Number.isFinite(points) ? points : 80));
+
+        // Xếp loại chuẩn Điều 16 Quy chế 1519/QC-TĐN
+        let xepLoai = 'Kém';
+        if (finalPoints >= 90) xepLoai = 'Xuất sắc';
+        else if (finalPoints >= 80) xepLoai = 'Tốt';
+        else if (finalPoints >= 65) xepLoai = 'Khá';
+        else if (finalPoints >= 50) xepLoai = 'Trung bình';
+        else if (finalPoints >= 35) xepLoai = 'Yếu';
+        else xepLoai = 'Kém';
+
+        // Bóc tách tháng chuẩn xác (1..12)
+        let thangVal = new Date().getMonth() + 1;
+        if (t.thang !== undefined && t.thang !== null && t.thang !== '') {
+          const matchMonth = String(t.thang).match(/(\d+)/);
+          if (matchMonth) {
+            const parsedM = parseInt(matchMonth[1], 10);
+            if (parsedM >= 1 && parsedM <= 12) {
+              thangVal = parsedM;
             }
           }
-
-          // Xử lý năm học và năm dương lịch để tránh lỗi 'Tháng 8/2025' khi nhập vào năm học 2026-2027
-          let namHocVal = t.namHoc ? String(t.namHoc).trim() : '';
-          const namStr = String(t.nam || '');
-          if (!namHocVal && namStr.includes('-')) {
-            namHocVal = namStr;
-          }
-
-          let namVal = 2026;
-          if (namHocVal) {
-            const startYearMatch = namHocVal.match(/(\d{4})/);
-            const startYear = startYearMatch ? parseInt(startYearMatch[1], 10) : 2026;
-            // Năm học ví dụ 2026-2027:
-            // Tháng 8, 9, 10, 11, 12 thuộc năm dương lịch 2026 (HK1)
-            // Tháng 1, 2, 3, 4, 5, 6, 7 thuộc năm dương lịch 2027 (HK2)
-            namVal = thangVal >= 8 ? startYear : startYear + 1;
-          } else if (!isNaN(Number(t.nam)) && Number(t.nam) > 2000) {
-            namVal = Number(t.nam);
-            namHocVal = thangVal >= 8 ? `${namVal}-${namVal + 1}` : `${namVal - 1}-${namVal}`;
-          } else {
-            namVal = thangVal >= 8 ? 2026 : 2027;
-            namHocVal = '2026-2027';
-          }
-
-          const record: RenLuyen = {
-            id: `rl-${t.maSV}-${thangVal}-${namVal}`,
-            maSV: t.maSV,
-            hoTenSV: student ? student.hoTen : t.hoTenSV || 'Sinh viên',
-            lop: student ? normalizeClassName(student.lop) : normalizeClassName(t.lop),
-            thang: thangVal,
-            nam: namVal,
-            namHoc: namHocVal,
-            hocKy: t.hocKy || (thangVal >= 8 ? 'HK1' : 'HK2'),
-            diemRL: finalPoints,
-            diemMuc1: m1 || undefined,
-            diemMuc2: m2 || undefined,
-            diemMuc3: m3 || undefined,
-            xepLoai,
-            nhanXet: t.nhanXet || 'Đã import từ file Excel.',
-            nguoiDanhGia: t.nguoiDanhGia || 'Hội đồng Quản lý sinh viên',
-            ngayDanhGia: new Date().toISOString().split('T')[0],
-          };
-          await upsertRenLuyen(record);
-          importedCount++;
         }
+
+        // Xử lý năm học và năm dương lịch
+        let namHocVal = t.namHoc ? String(t.namHoc).trim() : '';
+        const namStr = String(t.nam || '').trim();
+        if (!namHocVal && namStr.includes('-')) {
+          namHocVal = namStr;
+        }
+
+        const currentYear = new Date().getFullYear();
+        let namVal = currentYear;
+        if (namHocVal) {
+          const startYearMatch = namHocVal.match(/(\d{4})/);
+          const startYear = startYearMatch ? parseInt(startYearMatch[1], 10) : currentYear;
+          namVal = thangVal >= 8 ? startYear : startYear + 1;
+        } else if (!Number.isNaN(Number(namStr)) && Number(namStr) > 2000) {
+          namVal = Number(namStr);
+          namHocVal = thangVal >= 8 ? `${namVal}-${namVal + 1}` : `${namVal - 1}-${namVal}`;
+        } else {
+          namVal = currentYear;
+          namHocVal = thangVal >= 8 ? `${namVal}-${namVal + 1}` : `${namVal - 1}-${namVal}`;
+        }
+
+        const canonicalMaSV = student.maSV.trim();
+        const record: RenLuyen = {
+          id: `rl-${canonicalMaSV}-${thangVal}-${namVal}`,
+          maSV: canonicalMaSV,
+          hoTenSV: student.hoTen,
+          lop: normalizeClassName(student.lop),
+          thang: thangVal,
+          nam: namVal,
+          namHoc: namHocVal,
+          hocKy: (t.hocKy ? String(t.hocKy).trim() : '') || (thangVal >= 8 ? 'HK1' : 'HK2'),
+          diemRL: finalPoints,
+          diemMuc1: m1 || undefined,
+          diemMuc2: m2 || undefined,
+          diemMuc3: m3 || undefined,
+          xepLoai,
+          nhanXet: t.nhanXet ? String(t.nhanXet).trim() : 'Đã import từ file Excel.',
+          nguoiDanhGia: t.nguoiDanhGia ? String(t.nguoiDanhGia).trim() : 'Hội đồng Quản lý sinh viên',
+          ngayDanhGia: new Date().toISOString().split('T')[0],
+        };
+        await upsertRenLuyen(record);
+        importedCount++;
       }
+
+      if (importedCount === 0 && skippedStudentCodes.length > 0) {
+        return res.status(400).json({
+          success: false,
+          message: `Không có bản ghi nào được lưu: ${skippedStudentCodes.length} mã sinh viên chưa tồn tại trong danh sách sinh viên. Vui lòng import danh sách sinh viên trước.`,
+          importedCount: 0,
+          skippedCount: skippedStudentCodes.length,
+          skippedStudentCodes,
+        });
+      }
+
+      const skippedSuffix =
+        skippedStudentCodes.length > 0
+          ? ` (bỏ qua ${skippedStudentCodes.length} mã SV chưa có trong danh sách sinh viên)`
+          : '';
+
       return res.json({
         success: true,
-        message: `Đã import thành công ${importedCount} đánh giá điểm rèn luyện vào cơ sở dữ liệu!`,
+        message: `Đã import thành công ${importedCount} đánh giá điểm rèn luyện vào cơ sở dữ liệu${skippedSuffix}!`,
         importedCount,
+        skippedCount: skippedStudentCodes.length,
+        skippedStudentCodes: skippedStudentCodes.length > 0 ? skippedStudentCodes : undefined,
       });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.get(['/api/hocky', '/hocky'], requirePortalAuth, async (req: Request, res: Response) => {
@@ -1577,7 +1628,7 @@ async function startServer() {
       const list = await getAllHocKy();
       return res.json({ success: true, data: list });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.post(['/api/hocky', '/hocky'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
@@ -1597,7 +1648,7 @@ async function startServer() {
       const created = await upsertHocKy(newItem);
       return res.status(201).json({ success: true, message: 'Thêm học kỳ mới thành công vào PostgreSQL', data: created });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.put(['/api/hocky/:id', '/hocky/:id'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
@@ -1614,7 +1665,7 @@ async function startServer() {
       }
       return res.json({ success: true, message: 'Cập nhật thông tin học kỳ thành công trong PostgreSQL', data: updated });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.delete(['/api/hocky/:id', '/hocky/:id'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
@@ -1623,7 +1674,7 @@ async function startServer() {
       await deleteHocKy(id);
       return res.json({ success: true, message: 'Đã xóa học kỳ khỏi CSDL PostgreSQL' });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.get(['/api/namhoc', '/namhoc'], requirePortalAuth, async (req: Request, res: Response) => {
@@ -1631,7 +1682,7 @@ async function startServer() {
       const list = await getAllNamHoc();
       return res.json({ success: true, data: list });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.post(['/api/namhoc', '/namhoc'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
@@ -1648,7 +1699,7 @@ async function startServer() {
       const created = await upsertNamHoc(newItem);
       return res.status(201).json({ success: true, message: 'Thêm năm học mới thành công vào PostgreSQL', data: created });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.put(['/api/namhoc/:id', '/namhoc/:id'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
@@ -1665,7 +1716,7 @@ async function startServer() {
       }
       return res.json({ success: true, message: 'Cập nhật năm học thành công trong PostgreSQL', data: updated });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.delete(['/api/namhoc/:id', '/namhoc/:id'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
@@ -1678,7 +1729,7 @@ async function startServer() {
       }
       return res.json({ success: true, message: 'Đã xóa năm học khỏi CSDL PostgreSQL' });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.get(['/api/schedule', '/api/tkb', '/tkb'], requirePortalAuth, async (req: Request, res: Response) => {
@@ -1691,7 +1742,7 @@ async function startServer() {
       }
       return res.json({ success: true, data: list });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.post(['/api/schedule', '/api/tkb', '/tkb'], requirePortalPermission('canManageSchedule'), async (req: Request, res: Response) => {
@@ -1714,13 +1765,33 @@ async function startServer() {
         soTinChi,
         giangVien,
         phongHoc,
+        thu,
+        tietBatDau,
+        soTiet,
+        coSo,
         lichHoc
       } = req.body;
       if (!tenMH || !maMH) {
-        return res.status(400).json({ success: false, message: 'Vui lòng nhập tên môn học và mđã học phần' });
+        return res.status(400).json({ success: false, message: 'Vui lòng nhập tên môn học và mã học phần' });
       }
       const createdItems: any[] = [];
       const targetClass = normalizeClassName(lop || lopID);
+      const parsedThu = Number(thu);
+      const parsedTietBatDau = Number(tietBatDau);
+      const parsedSoTiet = Number(soTiet);
+      const resolvedLichHoc =
+        Array.isArray(lichHoc) && lichHoc.length > 0
+          ? lichHoc
+          : [
+              {
+                thu: Number.isFinite(parsedThu) && parsedThu >= 2 && parsedThu <= 8 ? parsedThu : 2,
+                tietBatDau: Number.isFinite(parsedTietBatDau) && parsedTietBatDau >= 1 ? parsedTietBatDau : 1,
+                soTiet: Number.isFinite(parsedSoTiet) && parsedSoTiet >= 1 ? parsedSoTiet : 3,
+                phong: phongHoc || 'A2-201',
+                coSo: coSo || 'Cơ sở chính',
+              },
+            ];
+
       if (applyToClass && targetClass) {
         const allStudents = await getAllSinhVien(undefined, undefined, targetClass);
         const studentCodes = allStudents.length > 0 ? allStudents.map((s: any) => s.maSV) : (maSV ? [maSV] : []);
@@ -1744,9 +1815,9 @@ async function startServer() {
             maMH,
             tenMH,
             soTinChi: soTinChi !== undefined && soTinChi !== null && soTinChi !== '' ? Number(soTinChi) : 0,
-            giangVien: giangVien || 'Giảng viên BT môn',
+            giangVien: giangVien || 'Giảng viên bộ môn',
             phongHoc: phongHoc || 'A2-201',
-            lichHoc: lichHoc && lichHoc.length > 0 ? lichHoc : [{ thu: 2, tietBatDau: 1, soTiet: 3, phong: phongHoc || 'A2-201', coSo: 'Cơ sY chính' }]
+            lichHoc: resolvedLichHoc
           };
           const saved = await createThoiKhoaBieu(newItem);
           createdItems.push(saved);
@@ -1770,9 +1841,9 @@ async function startServer() {
           maMH,
           tenMH,
           soTinChi: soTinChi !== undefined && soTinChi !== null && soTinChi !== '' ? Number(soTinChi) : 0,
-          giangVien: giangVien || 'Giảng viên BT môn',
+          giangVien: giangVien || 'Giảng viên bộ môn',
           phongHoc: phongHoc || 'A2-201',
-          lichHoc: lichHoc && lichHoc.length > 0 ? lichHoc : [{ thu: 2, tietBatDau: 1, soTiet: 3, phong: phongHoc || 'A2-201', coSo: 'Cơ sY chính' }]
+          lichHoc: resolvedLichHoc
         };
         const saved = await createThoiKhoaBieu(newItem);
         createdItems.push(saved);
@@ -1783,7 +1854,7 @@ async function startServer() {
         data: createdItems
       });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.put(['/api/schedule/:id', '/api/tkb/:id', '/tkb/:id'], requirePortalPermission('canManageSchedule'), async (req: Request, res: Response) => {
@@ -1796,7 +1867,7 @@ async function startServer() {
         data: updated
       });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.delete(['/api/schedule/by-year', '/api/tkb/by-year'], requirePortalPermission('canManageSchedule'), async (req: Request, res: Response) => {
@@ -1814,7 +1885,7 @@ async function startServer() {
         count: result.count || 0,
       });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.delete(['/api/schedule/:id', '/api/tkb/:id', '/tkb/:id'], requirePortalPermission('canManageSchedule'), async (req: Request, res: Response) => {
@@ -1824,7 +1895,7 @@ async function startServer() {
       await deleteThoiKhoaBieu(id, maMH as string);
       return res.json({ success: true, message: 'Đã xóa lịch học khỏi PostgreSQL' });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.get('/api/retakes', requirePortalAuth, async (req: PortalAuthRequest, res: Response) => {
@@ -1837,7 +1908,7 @@ async function startServer() {
       const list = await getAllThiLaiHocLai(targetMaSV);
       return res.json({ success: true, data: list });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.post('/api/retakes/register', requirePortalAuth, async (req: PortalAuthRequest, res: Response) => {
@@ -1875,7 +1946,7 @@ async function startServer() {
       const created = await createThiLaiHocLai(newRetake);
       return res.status(201).json({ success: true, message: 'Gửi yêu cầu đăng ký thi lại/học lại thành công vào PostgreSQL', data: created });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.put('/api/retakes/:id/approve', requirePortalPermission('canApproveRetakes'), async (req: Request, res: Response) => {
@@ -1888,7 +1959,7 @@ async function startServer() {
       });
       return res.json({ success: true, message: 'Duyệt yêu cầu đăng ký thành công trong PostgreSQL', data: updated });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.get(['/api/attendance', '/api/diemdanh'], requirePortalAuth, async (req: PortalAuthRequest, res: Response) => {
@@ -1901,7 +1972,7 @@ async function startServer() {
       const list = await getAllDiemDanh(targetMaSV, maMH as string);
       return res.json({ success: true, data: list });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.post(['/api/attendance', '/api/diemdanh'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
@@ -1933,7 +2004,7 @@ async function startServer() {
         data: saved,
       });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.delete(['/api/attendance/:id', '/api/diemdanh/:id'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
@@ -1942,7 +2013,7 @@ async function startServer() {
       await deleteDiemDanh(id);
       return res.json({ success: true, message: 'Đã xóa bản ghi điểm danh thành công' });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.post(['/api/attendance/sync-training-points', '/api/diemdanh/sync-training-points'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
@@ -1955,7 +2026,7 @@ async function startServer() {
         data: results,
       });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.get(['/api/exam-notices', '/api/thongbao-kiemtra'], requirePortalAuth, async (req: Request, res: Response) => {
@@ -1964,7 +2035,7 @@ async function startServer() {
       const list = await getAllThongBaoKiemTra(maMH as string);
       return res.json({ success: true, data: list });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.post(['/api/exam-notices', '/api/thongbao-kiemtra'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
@@ -1989,7 +2060,7 @@ async function startServer() {
       const created = await createThongBaoKiemTra(item);
       return res.status(201).json({ success: true, message: 'Tạo thông báo kiểm tra thành công trong PostgreSQL', data: created });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.delete(['/api/exam-notices/:id', '/api/thongbao-kiemtra/:id'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
@@ -1998,7 +2069,7 @@ async function startServer() {
       await deleteThongBaoKiemTra(id);
       return res.json({ success: true, message: 'Đã xóa thông báo kiểm tra khỏi PostgreSQL' });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   // Holidays (Nghỉ Lễ)
@@ -2007,7 +2078,7 @@ async function startServer() {
       const list = await getAllNghiLe();
       return res.json({ success: true, data: list });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.post(['/api/holidays', '/api/nghile'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
@@ -2030,7 +2101,7 @@ async function startServer() {
       const created = await createNghiLe(item);
       return res.status(201).json({ success: true, message: `Thêm lịch nghỉ lễ "${dipLe}" thành công!`, data: created });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.put(['/api/holidays/:id', '/api/nghile/:id'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
@@ -2039,7 +2110,7 @@ async function startServer() {
       const updated = await updateNghiLe(id, req.body);
       return res.json({ success: true, message: 'Cập nhật lịch nghỉ lễ thành công', data: updated });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.delete(['/api/holidays/:id', '/api/nghile/:id'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
@@ -2048,7 +2119,7 @@ async function startServer() {
       await deleteNghiLe(id);
       return res.json({ success: true, message: 'Đã xóa lịch nghỉ lễ thành công' });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.get(['/api/subjects', '/api/monhoc'], requirePortalAuth, async (req: Request, res: Response) => {
@@ -2057,7 +2128,7 @@ async function startServer() {
       const list = await getAllMonHoc(khoa as string, lop as string, hocKy as string, namHoc as string);
       return res.json({ success: true, data: list, total: list.length });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.post(['/api/subjects', '/api/monhoc'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
@@ -2087,7 +2158,7 @@ async function startServer() {
       );
       return res.status(201).json({ success: true, message: 'Lưu môn học thành công vào PostgreSQL', data: saved });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.put(['/api/subjects/:maMH', '/api/monhoc/:maMH'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
@@ -2118,7 +2189,7 @@ async function startServer() {
       );
       return res.json({ success: true, message: 'Cập nhật môn học thành công trong PostgreSQL', data: updated });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.delete(['/api/subjects/:maMH', '/api/monhoc/:maMH'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
@@ -2127,7 +2198,7 @@ async function startServer() {
       await deleteMonHoc(maMH);
       return res.json({ success: true, message: 'Đã xóa môn học khỏi PostgreSQL' });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.post(['/api/subjects/import', '/api/monhoc/import'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
@@ -2163,7 +2234,7 @@ async function startServer() {
       }
       return res.json({ success: true, message: `Import thành công ${count} môn học vào PostgreSQL!`, importedCount: count });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   app.get('/api/reports/summary', requirePortalAuth, async (req: Request, res: Response) => {
@@ -2186,17 +2257,18 @@ async function startServer() {
         },
       });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
-  app.post('/api/admin/clear-all-data', requirePortalRoles('ADMIN'), async (req: Request, res: Response) => {
+  app.post('/api/admin/clear-all-data', requirePortalRoles('ADMIN'), async (req: PortalAuthRequest, res: Response) => {
     try {
       await clearAllOperationalData();
       await clearAllStudentExpansionData();
-      clearOperationalTrainingStudentData();
+      await clearOperationalTrainingStudentData(req.authUser?.username || 'admin');
       await createAuditLog({
-        user: 'admin',
-        role: 'ADMIN',
+        user: req.authUser?.username || 'admin',
+        role: req.authUser?.role || 'ADMIN',
+        actorUserId: req.authUser?.id,
         action: 'CLEAR_DATA',
         target: 'Toàn bộ CSDL',
         details: 'Đã làm sạch toàn bộ dữ liệu nghiệp vụ trên hệ thống CSDL TDNU EDU',
@@ -2208,7 +2280,7 @@ async function startServer() {
         message: 'Đã làm sạch toàn bộ dữ liệu nghiệp vụ thành công trên CSDL PostgreSQL! Hệ thống giữ nguyên các tài khoản Quản trị viên (Admin).',
       });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
 
@@ -2219,7 +2291,7 @@ async function startServer() {
       const logs = await getAllAuditLogs(limit);
       return res.json({ success: true, data: logs });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
 
@@ -2239,7 +2311,7 @@ async function startServer() {
       });
       return res.status(201).json({ success: true, data: created });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
 
@@ -2262,7 +2334,7 @@ async function startServer() {
         message: 'Nhật ký kiểm toán (Audit Logs) là bất biến và không được phép xóa.',
       });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
 
@@ -2272,7 +2344,7 @@ async function startServer() {
       const mappings = await getAllIdMappings();
       return res.json({ success: true, data: mappings, count: mappings.length });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
 
@@ -2281,7 +2353,7 @@ async function startServer() {
       const conflicts = await getAllMigrationConflicts();
       return res.json({ success: true, data: conflicts, count: conflicts.length });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
 
@@ -2302,19 +2374,20 @@ async function startServer() {
       res.locals.audited = true;
       return res.json({ success: true, data: result });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
 
-  app.get('/api/system-config', (_req: Request, res: Response) => {
+  app.get('/api/system-config', async (_req: Request, res: Response) => {
     try {
-      return res.json({ success: true, data: getSystemConfig() });
+      const cfg = await getSystemConfig();
+      return res.json({ success: true, data: cfg });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
 
-  app.put('/api/system-config', requirePortalRoles('ADMIN'), (req: Request, res: Response) => {
+  app.put('/api/system-config', requirePortalRoles('ADMIN'), async (req: PortalAuthRequest, res: Response) => {
     try {
       const body = req.body && typeof req.body === 'object' ? req.body : {};
       const sanitizeUrl = (val: unknown, fallback: string): string => {
@@ -2344,16 +2417,46 @@ async function startServer() {
       const stringFields = [
         'schoolName',
         'schoolCode',
+        'schoolShortName',
+        'systemTitle',
+        'systemSubtitle',
         'campusAddress',
+        'contactAddress',
         'adminName',
         'adminUnit',
         'hotline',
+        'contactPhone',
         'contactEmail',
         'supportHours',
+        'currentAcademicYear',
+        'currentSemester',
       ];
       for (const field of stringFields) {
         const cleaned = cleanStr(body[field]);
         if (cleaned !== undefined) patch[field] = cleaned;
+      }
+      if (body.absenceWarningThreshold !== undefined) {
+        const val = Number(body.absenceWarningThreshold);
+        if (!Number.isFinite(val) || val < 1 || val > 100) {
+          return res.status(400).json({
+            success: false,
+            message: 'Ngưỡng cảnh báo vắng học phải nằm trong khoảng 1–100%.',
+          });
+        }
+        patch.absenceWarningThreshold = Math.round(val);
+      }
+      if (body.examBanThreshold !== undefined) {
+        const val = Number(body.examBanThreshold);
+        if (!Number.isFinite(val) || val < 1 || val > 100) {
+          return res.status(400).json({
+            success: false,
+            message: 'Ngưỡng cấm thi phải nằm trong khoảng 1–100%.',
+          });
+        }
+        patch.examBanThreshold = Math.round(val);
+      }
+      if (typeof body.maintenanceMode === 'boolean') {
+        patch.maintenanceMode = body.maintenanceMode;
       }
       if (typeof body.holidayThemeMode === 'string') {
         const mode = body.holidayThemeMode.trim().toUpperCase();
@@ -2369,10 +2472,10 @@ async function startServer() {
       if (body.tiktokUrl !== undefined) patch.tiktokUrl = sanitizeUrl(body.tiktokUrl, 'https://www.tiktok.com');
       if (body.zaloUrl !== undefined) patch.zaloUrl = sanitizeUrl(body.zaloUrl, 'https://zalo.me');
 
-      const updated = updateSystemConfig(patch);
-      return res.json({ success: true, data: updated, message: 'Đã lưu cấu hình hệ thống' });
+      const updated = await updateSystemConfig(patch, req.authUser?.username || 'admin');
+      return res.json({ success: true, data: updated, message: 'Đã lưu cấu hình hệ thống vào PostgreSQL' });
     } catch (error: any) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendServerError(res, error);
     }
   });
   if (process.env.NODE_ENV !== 'production') {

@@ -126,12 +126,22 @@ export const AdminBackupModule: React.FC<AdminBackupModuleProps> = ({
     };
   }, []);
 
-  // Save system configuration
+  // Save system configuration (authoritative PostgreSQL via /api/system-config)
   const handleSaveConfig = async () => {
     setIsSavingConfig(true);
     try {
-      localStorage.setItem('app_system_config', JSON.stringify(config));
-      await apiService.updateSystemConfig(config);
+      const res = await apiService.updateSystemConfig(config);
+      if (!res.success) {
+        showToast(res.message || 'Lỗi khi lưu cấu hình hệ thống lên máy chủ!');
+        return;
+      }
+      const persisted = res.data ? { ...DEFAULT_CONFIG, ...res.data } : config;
+      setConfig(persisted);
+      try {
+        localStorage.setItem('app_system_config', JSON.stringify(persisted));
+      } catch {
+        // non-authoritative browser cache
+      }
       showToast('Đã lưu cấu hình hệ thống & thông tin liên hệ đăng nhập thành công!');
     } catch {
       showToast('Lỗi khi lưu cấu hình hệ thống!');
@@ -141,13 +151,25 @@ export const AdminBackupModule: React.FC<AdminBackupModuleProps> = ({
   };
 
   const handleResetDefaultConfig = async () => {
-    setConfig(DEFAULT_CONFIG);
+    setIsSavingConfig(true);
     try {
-      localStorage.setItem('app_system_config', JSON.stringify(DEFAULT_CONFIG));
-      await apiService.updateSystemConfig(DEFAULT_CONFIG);
+      const res = await apiService.updateSystemConfig(DEFAULT_CONFIG);
+      if (!res.success) {
+        showToast(res.message || 'Lỗi khi khôi phục cấu hình trên máy chủ!');
+        return;
+      }
+      const persisted = res.data ? { ...DEFAULT_CONFIG, ...res.data } : DEFAULT_CONFIG;
+      setConfig(persisted);
+      try {
+        localStorage.setItem('app_system_config', JSON.stringify(persisted));
+      } catch {
+        // non-authoritative browser cache
+      }
       showToast('Đã khôi phục thông số cấu hình mặc định!');
     } catch {
       showToast('Lỗi khi khôi phục cấu hình!');
+    } finally {
+      setTimeout(() => setIsSavingConfig(false), 300);
     }
   };
 
@@ -237,8 +259,16 @@ export const AdminBackupModule: React.FC<AdminBackupModuleProps> = ({
         }
 
         if (parsed.systemConfig) {
-          setConfig({ ...DEFAULT_CONFIG, ...parsed.systemConfig });
-          localStorage.setItem('app_system_config', JSON.stringify(parsed.systemConfig));
+          const cfgRes = await apiService.updateSystemConfig(parsed.systemConfig);
+          const mergedCfg = cfgRes.success && cfgRes.data
+            ? { ...DEFAULT_CONFIG, ...cfgRes.data }
+            : { ...DEFAULT_CONFIG, ...parsed.systemConfig };
+          setConfig(mergedCfg);
+          try {
+            localStorage.setItem('app_system_config', JSON.stringify(mergedCfg));
+          } catch {
+            // non-authoritative cache
+          }
         }
 
         await onRefreshAllData();

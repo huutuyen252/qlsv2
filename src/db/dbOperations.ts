@@ -19,15 +19,41 @@ import {
   thongBaoKiemTra,
   nghiLe,
   auditLogs,
+  systemConfig,
 } from './schema';
 import { eq, and, sql, ilike, or } from 'drizzle-orm';
 import { INITIAL_USERS, INITIAL_SINH_VIEN } from '../data/initialData';
 import { hashPassword, isBcryptHash, resolvePlainPassword } from '../utils/security';
 
-// Persistent storage file for uninterrupted durability
+// Persistent storage file for non-production local fallback only
 const DATA_STORE_PATH = path.join(process.cwd(), '.app_data_storage.json');
 
-// In-memory fallback repositories
+export const DEFAULT_SYSTEM_CONFIG: Record<string, any> = {
+  schoolName: 'Trường Đại học Trần Đại Nghĩa (TDNU)',
+  schoolCode: 'TDNU',
+  campusAddress: '189 Nguyễn Oanh, Phường 10, Quận Gò Vấp, TP. Hồ Chí Minh',
+  adminName: 'Dương Hữu Tuyến',
+  adminUnit: 'Quản trị hệ thống · Phòng Đào tạo',
+  hotline: '028.3894.1234',
+  contactEmail: 'admin@tdnu.edu.vn',
+  supportHours: 'Thứ 2 – Thứ 6 · 07:30 – 17:00',
+  facebookUrl: 'https://www.facebook.com',
+  tiktokUrl: 'https://www.tiktok.com',
+  zaloUrl: 'https://zalo.me/02838941234',
+  holidayThemeMode: 'AUTO',
+  holidayBannerText: '',
+  absenceWarningThreshold: 10,
+  absenceBanThreshold: 20,
+  minPassGrade10: 4.0,
+  minPassGrade4: 1.0,
+  regularStudentBaseRL: 70,
+  classOfficerBaseRL: 75,
+  sessionTimeoutMinutes: 10,
+  maxPasswordRetries: 5,
+  maintenanceMode: false,
+};
+
+// In-memory fallback repositories (strictly disabled in production via assertNoJsonFallbackInProduction)
 let memoryUsers: any[] = INITIAL_USERS.map((u) => ({
   ...u,
   plainPassword: u.plainPassword || u.password,
@@ -48,18 +74,7 @@ let memoryNghiLe: any[] = [];
 let memoryAuditLogs: any[] = [];
 let memoryIdMapping: any[] = [];
 let memoryMigrationConflictLog: any[] = [];
-let memorySystemConfig: Record<string, any> = {
-  adminName: 'Dương Hữu Tuyến',
-  adminUnit: 'Quản trị hệ thống · Phòng Đào tạo',
-  hotline: '028.3894.1234',
-  contactEmail: 'admin@tdnu.edu.vn',
-  supportHours: 'Thứ 2 – Thứ 6 · 07:30 – 17:00',
-  facebookUrl: 'https://www.facebook.com',
-  tiktokUrl: 'https://www.tiktok.com',
-  zaloUrl: 'https://zalo.me/02838941234',
-  holidayThemeMode: 'AUTO',
-  holidayBannerText: '',
-};
+let memorySystemConfig: Record<string, any> = { ...DEFAULT_SYSTEM_CONFIG };
 
 export function saveToDisk() {
   if (dbModule.isProductionStrictDbMode()) {
@@ -659,6 +674,7 @@ export async function ensureDatabaseSchema() {
 
 export async function seedInitialDataIfNeeded() {
   if (!db) {
+    dbModule.assertNoJsonFallbackInProduction('seedInitialDataIfNeeded:no_db');
     if (memoryUsers.length === 0) {
       memoryUsers = INITIAL_USERS.map((u) => ({
         ...u,
@@ -710,6 +726,7 @@ export async function seedInitialDataIfNeeded() {
       }
     }
   } catch (error) {
+    dbModule.assertNoJsonFallbackInProduction('seedInitialDataIfNeeded', error);
     console.warn('[DB] Fallback in-memory state will be used:', (error as any)?.message);
   }
 }
@@ -718,9 +735,11 @@ export async function getAllUsers() {
   if (db) {
     try {
       return await db.select().from(users);
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('getAllUsers', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('getAllUsers:no_db');
   }
   return [...memoryUsers];
 }
@@ -730,9 +749,11 @@ export async function getUserById(id: string) {
     try {
       const res = await db.select().from(users).where(eq(users.id, id));
       return res[0] || null;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('getUserById', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('getUserById:no_db');
   }
   return memoryUsers.find((u) => u.id === id) || null;
 }
@@ -743,9 +764,11 @@ export async function getUserByUsername(username: string) {
     try {
       const res = await db.select().from(users).where(ilike(users.username, clean));
       return res[0] || null;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('getUserByUsername', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('getUserByUsername:no_db');
   }
   return memoryUsers.find((u) => u.username?.toLowerCase() === clean) || null;
 }
@@ -755,9 +778,11 @@ export async function createUser(userData: any) {
     try {
       const res = await db.insert(users).values(userData).returning();
       return res[0];
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('createUser', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('createUser:no_db');
   }
   const newUser = { ...userData, id: userData.id || `u-${Date.now()}` };
   memoryUsers.push(newUser);
@@ -770,9 +795,11 @@ export async function updateUser(id: string, updateData: any) {
     try {
       const res = await db.update(users).set(updateData).where(eq(users.id, id)).returning();
       return res[0] || null;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('updateUser', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('updateUser:no_db');
   }
   const idx = memoryUsers.findIndex((u) => u.id === id || u.username === id);
   if (idx !== -1) {
@@ -788,9 +815,11 @@ export async function deleteUser(id: string) {
     try {
       await db.delete(users).where(eq(users.id, id));
       return true;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('deleteUser', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('deleteUser:no_db');
   }
   memoryUsers = memoryUsers.filter((u) => u.id !== id);
   saveToDisk();
@@ -816,9 +845,11 @@ export async function getAllSinhVien(search?: string, khoaFilter?: string, lopFi
         return await query.where(and(...conditions));
       }
       return await query;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('getAllSinhVien', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('getAllSinhVien:no_db');
   }
   return memorySinhVien.filter((sv) => {
     if (search && search.trim()) {
@@ -838,9 +869,11 @@ export async function getSinhVienByMaSV(maSV: string) {
     try {
       const res = await db.select().from(sinhVien).where(ilike(sinhVien.maSV, clean));
       return res[0] || null;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('getSinhVienByMaSV', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('getSinhVienByMaSV:no_db');
   }
   return memorySinhVien.find((sv) => sv.maSV?.toLowerCase() === clean) || null;
 }
@@ -850,9 +883,11 @@ export async function createSinhVien(data: any) {
     try {
       const res = await db.insert(sinhVien).values(data).returning();
       return res[0];
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('createSinhVien', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('createSinhVien:no_db');
   }
   const idx = memorySinhVien.findIndex((s) => s.maSV?.toLowerCase() === data.maSV?.toLowerCase());
   if (idx !== -1) {
@@ -871,9 +906,11 @@ export async function updateSinhVien(maSV: string, data: any) {
     try {
       const res = await db.update(sinhVien).set(data).where(ilike(sinhVien.maSV, clean)).returning();
       return res[0] || null;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('updateSinhVien', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('updateSinhVien:no_db');
   }
   const idx = memorySinhVien.findIndex((s) => s.maSV?.toLowerCase() === clean);
   if (idx !== -1) {
@@ -890,9 +927,11 @@ export async function deleteSinhVien(maSV: string) {
     try {
       await db.delete(sinhVien).where(ilike(sinhVien.maSV, clean));
       return true;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('deleteSinhVien', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('deleteSinhVien:no_db');
   }
   memorySinhVien = memorySinhVien.filter((s) => s.maSV?.toLowerCase() !== clean);
   saveToDisk();
@@ -907,9 +946,11 @@ export async function upsertSinhVien(data: any) {
         .onConflictDoUpdate({ target: sinhVien.maSV, set: data })
         .returning();
       return res[0];
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('upsertSinhVien', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('upsertSinhVien:no_db');
   }
   return createSinhVien(data);
 }
@@ -925,9 +966,11 @@ export async function getAllMonHoc(khoa?: string, lop?: string, hocKy?: string, 
       if (namHoc && namHoc.trim()) conditions.push(eq(monHoc.namHoc, namHoc.trim()));
       if (conditions.length > 0) return await query.where(and(...conditions));
       return await query;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('getAllMonHoc', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('getAllMonHoc:no_db');
   }
   return memoryMonHoc.filter((m) => {
     if (khoa && khoa.trim() && m.khoa !== khoa.trim()) return false;
@@ -944,9 +987,11 @@ export async function getMonHocByMaMH(maMH: string) {
     try {
       const res = await db.select().from(monHoc).where(ilike(monHoc.maMH, clean));
       return res[0] || null;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('getMonHocByMaMH', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('getMonHocByMaMH:no_db');
   }
   return memoryMonHoc.find((m) => m.maMH?.toLowerCase() === clean) || null;
 }
@@ -959,9 +1004,11 @@ export async function upsertMonHoc(data: any) {
         .onConflictDoUpdate({ target: monHoc.maMH, set: data })
         .returning();
       return res[0];
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('upsertMonHoc', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('upsertMonHoc:no_db');
   }
   const idx = memoryMonHoc.findIndex((m) => m.maMH?.toLowerCase() === data.maMH?.toLowerCase());
   if (idx !== -1) {
@@ -980,9 +1027,11 @@ export async function deleteMonHoc(maMH: string) {
     try {
       await db.delete(monHoc).where(ilike(monHoc.maMH, clean));
       return true;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('deleteMonHoc', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('deleteMonHoc:no_db');
   }
   memoryMonHoc = memoryMonHoc.filter((m) => m.maMH?.toLowerCase() !== clean);
   saveToDisk();
@@ -999,9 +1048,11 @@ export async function getAllDiem(maSV?: string, hocKy?: string, namHoc?: string)
       if (namHoc && namHoc.trim()) conditions.push(eq(diem.namHoc, namHoc.trim()));
       if (conditions.length > 0) return await query.where(and(...conditions));
       return await query;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('getAllDiem', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('getAllDiem:no_db');
   }
   return memoryDiem.filter((d) => {
     if (maSV && maSV.trim() && d.maSV?.toLowerCase() !== maSV.trim().toLowerCase()) return false;
@@ -1021,9 +1072,11 @@ export async function upsertDiem(data: any) {
         .onConflictDoUpdate({ target: diem.id, set: record })
         .returning();
       return res[0];
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('upsertDiem', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('upsertDiem:no_db');
   }
   const idx = memoryDiem.findIndex((d) => d.id === record.id);
   if (idx !== -1) {
@@ -1041,9 +1094,11 @@ export async function deleteDiem(id: string) {
     try {
       await db.delete(diem).where(eq(diem.id, id));
       return true;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('deleteDiem', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('deleteDiem:no_db');
   }
   memoryDiem = memoryDiem.filter((d) => d.id !== id);
   saveToDisk();
@@ -1060,9 +1115,11 @@ export async function getAllRenLuyen(maSV?: string, thang?: number, nam?: number
       if (nam !== undefined && !isNaN(nam)) conditions.push(eq(renLuyen.nam, nam));
       if (conditions.length > 0) return await query.where(and(...conditions));
       return await query;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('getAllRenLuyen', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('getAllRenLuyen:no_db');
   }
   return memoryRenLuyen.filter((r) => {
     if (maSV && maSV.trim() && r.maSV?.toLowerCase() !== maSV.trim().toLowerCase()) return false;
@@ -1082,9 +1139,11 @@ export async function upsertRenLuyen(data: any) {
         .onConflictDoUpdate({ target: renLuyen.id, set: record })
         .returning();
       return res[0];
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('upsertRenLuyen', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('upsertRenLuyen:no_db');
   }
   const idx = memoryRenLuyen.findIndex((r) => r.id === record.id);
   if (idx !== -1) {
@@ -1101,11 +1160,13 @@ export async function deleteRenLuyen(id: string): Promise<boolean> {
   if (db) {
     try {
       await db.delete(renLuyen).where(eq(renLuyen.id, id));
-    } catch {
-      // fallback
+      return true;
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('deleteRenLuyen', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('deleteRenLuyen:no_db');
   }
-  const initialLen = memoryRenLuyen.length;
   memoryRenLuyen = memoryRenLuyen.filter((r) => r.id !== id);
   saveToDisk();
   return true;
@@ -1118,18 +1179,21 @@ export async function deleteClassRenLuyen(
   hocKy?: string
 ): Promise<number> {
   const normLop = lop.trim().toLowerCase();
-  let deletedCount = 0;
   if (db) {
     try {
       const conditions = [ilike(renLuyen.lop, `%${normLop}%`)];
       if (thang !== undefined && !isNaN(thang)) conditions.push(eq(renLuyen.thang, thang));
       if (nam !== undefined && !isNaN(nam)) conditions.push(eq(renLuyen.nam, nam));
       if (hocKy && hocKy.trim() && hocKy !== 'ALL') conditions.push(eq(renLuyen.hocKy, hocKy.trim()));
-      await db.delete(renLuyen).where(and(...conditions));
-    } catch {
-      // fallback
+      const deleted = await db.delete(renLuyen).where(and(...conditions)).returning({ id: renLuyen.id });
+      return deleted.length;
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('deleteClassRenLuyen', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('deleteClassRenLuyen:no_db');
   }
+  let deletedCount = 0;
   const prevCount = memoryRenLuyen.length;
   memoryRenLuyen = memoryRenLuyen.filter((r) => {
     const matchLop = !lop || (r.lop && r.lop.toLowerCase().includes(normLop));
@@ -1160,9 +1224,11 @@ export async function getAllThoiKhoaBieu(maSV?: string, lop?: string, hocKy?: st
       if (namHoc && namHoc.trim()) conditions.push(eq(thoiKhoaBieu.namHoc, namHoc.trim()));
       if (conditions.length > 0) return await query.where(and(...conditions));
       return await query;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('getAllThoiKhoaBieu', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('getAllThoiKhoaBieu:no_db');
   }
   return memoryThoiKhoaBieu.filter((tkb) => {
     if (maSV && maSV.trim()) {
@@ -1183,9 +1249,11 @@ export async function createThoiKhoaBieu(data: any) {
     try {
       const res = await db.insert(thoiKhoaBieu).values(item).returning();
       return res[0];
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('createThoiKhoaBieu', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('createThoiKhoaBieu:no_db');
   }
   memoryThoiKhoaBieu.push(item);
   saveToDisk();
@@ -1197,9 +1265,11 @@ export async function updateThoiKhoaBieu(id: string, data: any) {
     try {
       const res = await db.update(thoiKhoaBieu).set(data).where(eq(thoiKhoaBieu.id, id)).returning();
       return res[0] || null;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('updateThoiKhoaBieu', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('updateThoiKhoaBieu:no_db');
   }
   const idx = memoryThoiKhoaBieu.findIndex((t) => t.id === id);
   if (idx !== -1) {
@@ -1224,9 +1294,11 @@ export async function deleteThoiKhoaBieu(id: string, maMH?: string) {
       }
       await db.delete(thoiKhoaBieu).where(or(...matchConditions));
       return true;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('deleteThoiKhoaBieu', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('deleteThoiKhoaBieu:no_db');
   }
   memoryThoiKhoaBieu = memoryThoiKhoaBieu.filter(
     (t) =>
@@ -1248,8 +1320,6 @@ export async function deleteThoiKhoaBieuByYear(namHoc?: string, hocKy?: string, 
         .replace(/\s*-\s*/g, '-')
         .trim()
     : '';
-
-  let deletedCount = 0;
 
   if (db) {
     try {
@@ -1292,10 +1362,13 @@ export async function deleteThoiKhoaBieuByYear(namHoc?: string, hocKy?: string, 
       } else {
         res = await db.delete(thoiKhoaBieu).returning();
       }
-      deletedCount = res.length;
+      return { success: true, count: res.length };
     } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('deleteThoiKhoaBieuByYear', err);
       console.error('Error deleting schedule from PostgreSQL by year/semester:', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('deleteThoiKhoaBieuByYear:no_db');
   }
 
   const beforeLen = memoryThoiKhoaBieu.length;
@@ -1332,7 +1405,7 @@ export async function deleteThoiKhoaBieuByYear(namHoc?: string, hocKy?: string, 
   if (memoryDeleted > 0) {
     saveToDisk();
   }
-  return { success: true, count: deletedCount || memoryDeleted };
+  return { success: true, count: memoryDeleted };
 }
 
 export async function getAllThiLaiHocLai(maSV?: string) {
@@ -1342,9 +1415,11 @@ export async function getAllThiLaiHocLai(maSV?: string) {
         return await db.select().from(thiLaiHocLai).where(ilike(thiLaiHocLai.maSV, maSV.trim()));
       }
       return await db.select().from(thiLaiHocLai);
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('getAllThiLaiHocLai', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('getAllThiLaiHocLai:no_db');
   }
   if (maSV && maSV.trim()) {
     return memoryThiLaiHocLai.filter((t) => t.maSV?.toLowerCase() === maSV.trim().toLowerCase());
@@ -1358,9 +1433,11 @@ export async function createThiLaiHocLai(data: any) {
     try {
       const res = await db.insert(thiLaiHocLai).values(item).returning();
       return res[0];
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('createThiLaiHocLai', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('createThiLaiHocLai:no_db');
   }
   memoryThiLaiHocLai.push(item);
   saveToDisk();
@@ -1372,9 +1449,11 @@ export async function updateThiLaiHocLai(id: string, data: any) {
     try {
       const res = await db.update(thiLaiHocLai).set(data).where(eq(thiLaiHocLai.id, id)).returning();
       return res[0] || null;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('updateThiLaiHocLai', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('updateThiLaiHocLai:no_db');
   }
   const idx = memoryThiLaiHocLai.findIndex((t) => t.id === id);
   if (idx !== -1) {
@@ -1390,9 +1469,11 @@ export async function deleteThiLaiHocLai(id: string) {
     try {
       await db.delete(thiLaiHocLai).where(eq(thiLaiHocLai.id, id));
       return true;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('deleteThiLaiHocLai', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('deleteThiLaiHocLai:no_db');
   }
   memoryThiLaiHocLai = memoryThiLaiHocLai.filter((t) => t.id !== id);
   saveToDisk();
@@ -1403,9 +1484,11 @@ export async function getAllNamHoc() {
   if (db) {
     try {
       return await db.select().from(namHoc);
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('getAllNamHoc', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('getAllNamHoc:no_db');
   }
   return [...memoryNamHoc];
 }
@@ -1418,9 +1501,11 @@ export async function upsertNamHoc(data: any) {
         .onConflictDoUpdate({ target: namHoc.namHocID, set: data })
         .returning();
       return res[0];
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('upsertNamHoc', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('upsertNamHoc:no_db');
   }
   const idx = memoryNamHoc.findIndex((n) => n.namHocID === data.namHocID);
   if (idx !== -1) {
@@ -1438,9 +1523,11 @@ export async function deleteNamHoc(namHocID: string) {
     try {
       await db.delete(namHoc).where(eq(namHoc.namHocID, namHocID));
       return true;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('deleteNamHoc', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('deleteNamHoc:no_db');
   }
   memoryNamHoc = memoryNamHoc.filter((n) => n.namHocID !== namHocID);
   saveToDisk();
@@ -1451,9 +1538,11 @@ export async function getAllHocKy() {
   if (db) {
     try {
       return await db.select().from(hocKy);
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('getAllHocKy', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('getAllHocKy:no_db');
   }
   return [...memoryHocKy];
 }
@@ -1466,9 +1555,11 @@ export async function upsertHocKy(data: any) {
         .onConflictDoUpdate({ target: hocKy.hocKyID, set: data })
         .returning();
       return res[0];
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('upsertHocKy', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('upsertHocKy:no_db');
   }
   const idx = memoryHocKy.findIndex((h) => h.hocKyID === data.hocKyID);
   if (idx !== -1) {
@@ -1486,9 +1577,11 @@ export async function deleteHocKy(hocKyID: string) {
     try {
       await db.delete(hocKy).where(eq(hocKy.hocKyID, hocKyID));
       return true;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('deleteHocKy', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('deleteHocKy:no_db');
   }
   memoryHocKy = memoryHocKy.filter((h) => h.hocKyID !== hocKyID);
   saveToDisk();
@@ -1499,9 +1592,11 @@ export async function getAllLop() {
   if (db) {
     try {
       return await db.select().from(lop);
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('getAllLop', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('getAllLop:no_db');
   }
   return [...memoryLop];
 }
@@ -1514,9 +1609,11 @@ export async function upsertLop(data: any) {
         .onConflictDoUpdate({ target: lop.lopID, set: data })
         .returning();
       return res[0];
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('upsertLop', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('upsertLop:no_db');
   }
   const idx = memoryLop.findIndex((l) => l.lopID === data.lopID);
   if (idx !== -1) {
@@ -1534,9 +1631,11 @@ export async function deleteLop(lopID: string) {
     try {
       await db.delete(lop).where(eq(lop.lopID, lopID));
       return true;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('deleteLop', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('deleteLop:no_db');
   }
   memoryLop = memoryLop.filter((l) => l.lopID !== lopID);
   saveToDisk();
@@ -1552,9 +1651,11 @@ export async function getAllDiemDanh(maSV?: string, maMH?: string) {
       if (maMH) conditions.push(ilike(diemDanh.maMH, maMH.trim()));
       if (conditions.length > 0) return await query.where(and(...conditions));
       return await query;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('getAllDiemDanh', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('getAllDiemDanh:no_db');
   }
   return memoryDiemDanh.filter((d) => {
     if (maSV && d.maSV?.toLowerCase() !== maSV.trim().toLowerCase()) return false;
@@ -1571,11 +1672,12 @@ export async function createDiemDanh(data: any) {
         .values(item)
         .onConflictDoUpdate({ target: diemDanh.id, set: item })
         .returning();
-      saveToDisk();
       return res[0];
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('createDiemDanh', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('createDiemDanh:no_db');
   }
   const idx = memoryDiemDanh.findIndex((d) => d.id === item.id);
   if (idx !== -1) {
@@ -1592,9 +1694,12 @@ export async function deleteDiemDanh(id: string) {
   if (db) {
     try {
       await db.delete(diemDanh).where(eq(diemDanh.id, id));
-    } catch {
-      // fallback
+      return true;
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('deleteDiemDanh', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('deleteDiemDanh:no_db');
   }
   memoryDiemDanh = memoryDiemDanh.filter((d) => d.id !== id);
   saveToDisk();
@@ -1606,9 +1711,11 @@ export async function getAllThongBaoKiemTra(maMH?: string) {
     try {
       if (maMH) return await db.select().from(thongBaoKiemTra).where(ilike(thongBaoKiemTra.maMH, maMH.trim()));
       return await db.select().from(thongBaoKiemTra);
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('getAllThongBaoKiemTra', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('getAllThongBaoKiemTra:no_db');
   }
   if (maMH) {
     return memoryThongBaoKiemTra.filter((t) => t.maMH?.toLowerCase() === maMH.trim().toLowerCase());
@@ -1621,11 +1728,12 @@ export async function createThongBaoKiemTra(data: any) {
   if (db) {
     try {
       const res = await db.insert(thongBaoKiemTra).values(item).returning();
-      saveToDisk();
       return res[0];
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('createThongBaoKiemTra', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('createThongBaoKiemTra:no_db');
   }
   memoryThongBaoKiemTra.push(item);
   saveToDisk();
@@ -1636,9 +1744,12 @@ export async function deleteThongBaoKiemTra(id: string) {
   if (db) {
     try {
       await db.delete(thongBaoKiemTra).where(eq(thongBaoKiemTra.id, id));
-    } catch {
-      // fallback
+      return true;
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('deleteThongBaoKiemTra', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('deleteThongBaoKiemTra:no_db');
   }
   memoryThongBaoKiemTra = memoryThongBaoKiemTra.filter((t) => t.id !== id);
   saveToDisk();
@@ -1650,9 +1761,11 @@ export async function getAllNghiLe() {
     try {
       const rows = await db.select().from(nghiLe);
       return rows;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('getAllNghiLe', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('getAllNghiLe:no_db');
   }
   return memoryNghiLe;
 }
@@ -1672,11 +1785,12 @@ export async function createNghiLe(data: any) {
   if (db) {
     try {
       await db.insert(nghiLe).values(item);
-      saveToDisk();
       return item;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('createNghiLe', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('createNghiLe:no_db');
   }
   memoryNghiLe = [item, ...memoryNghiLe.filter((h) => h.id !== item.id)];
   saveToDisk();
@@ -1688,11 +1802,12 @@ export async function updateNghiLe(id: string, data: any) {
     try {
       await db.update(nghiLe).set(data).where(eq(nghiLe.id, id));
       const found = await db.select().from(nghiLe).where(eq(nghiLe.id, id)).limit(1);
-      saveToDisk();
       return found[0] || null;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('updateNghiLe', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('updateNghiLe:no_db');
   }
   const idx = memoryNghiLe.findIndex((h) => h.id === id);
   if (idx !== -1) {
@@ -1707,9 +1822,12 @@ export async function deleteNghiLe(id: string) {
   if (db) {
     try {
       await db.delete(nghiLe).where(eq(nghiLe.id, id));
-    } catch {
-      // fallback
+      return true;
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('deleteNghiLe', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('deleteNghiLe:no_db');
   }
   memoryNghiLe = memoryNghiLe.filter((h) => h.id !== id);
   saveToDisk();
@@ -1794,9 +1912,9 @@ export async function syncTrainingPointFromAttendance(maSV: string, lop?: string
     };
 
     const saved = await upsertRenLuyen(payload);
-    saveToDisk();
     return saved;
   } catch (err) {
+    if (dbModule.isServiceUnavailableError(err)) throw err;
     console.warn('[SyncTrainingPoint] Error:', err);
     return null;
   }
@@ -1816,7 +1934,6 @@ export async function syncAllTrainingPointsFromAttendance() {
     );
     if (synced) results.push(synced);
   }
-  saveToDisk();
   return results;
 }
 
@@ -1835,9 +1952,12 @@ export async function clearAllOperationalData() {
       await db.delete(namHoc);
       await db.delete(lop);
       await db.delete(users).where(sql`${users.role} != 'ADMIN'`);
-    } catch {
-      // fallback
+      return true;
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('clearAllOperationalData', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('clearAllOperationalData:no_db');
   }
   memoryDiem = [];
   memoryRenLuyen = [];
@@ -1859,29 +1979,30 @@ export async function getAllAuditLogs(limit: number = 300): Promise<any[]> {
   if (pool) {
     try {
       const res = await pool.query(`SELECT * FROM "audit_logs" ORDER BY "created_at" DESC LIMIT $1`, [limit]);
-      if (res && res.rows && res.rows.length > 0) {
-        return res.rows.map((row: any) => ({
-          id: row.id,
-          timestamp: row.timestamp,
-          user: row.user,
-          role: row.role,
-          action: row.action,
-          target: row.target,
-          details: row.details,
-          status: row.status,
-          ip: row.ip,
-          createdAt: row.created_at,
-          actorUserId: row.actor_user_id,
-          entityType: row.entity_type,
-          entityId: row.entity_id,
-          beforeJson: row.before_json,
-          afterJson: row.after_json,
-          reason: row.reason,
-        }));
-      }
+      return (res?.rows || []).map((row: any) => ({
+        id: row.id,
+        timestamp: row.timestamp,
+        user: row.user,
+        role: row.role,
+        action: row.action,
+        target: row.target,
+        details: row.details,
+        status: row.status,
+        ip: row.ip,
+        createdAt: row.created_at,
+        actorUserId: row.actor_user_id,
+        entityType: row.entity_type,
+        entityId: row.entity_id,
+        beforeJson: row.before_json,
+        afterJson: row.after_json,
+        reason: row.reason,
+      }));
     } catch (e) {
+      dbModule.assertNoJsonFallbackInProduction('getAllAuditLogs', e);
       console.warn('[DB] Could not fetch audit_logs from postgres, using memory fallback:', e);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('getAllAuditLogs:no_db');
   }
   return [...memoryAuditLogs].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')).slice(0, limit);
 }
@@ -1931,12 +2052,6 @@ export async function createAuditLog(entry: {
     reason: entry.reason || null,
   };
 
-  memoryAuditLogs.unshift(newLog);
-  if (memoryAuditLogs.length > 1000) {
-    memoryAuditLogs = memoryAuditLogs.slice(0, 1000);
-  }
-  saveToDisk();
-
   if (pool) {
     try {
       await pool.query(
@@ -1965,19 +2080,29 @@ export async function createAuditLog(entry: {
           newLog.reason,
         ]
       );
+      return newLog;
     } catch (e) {
+      dbModule.assertNoJsonFallbackInProduction('createAuditLog', e);
       console.warn('[DB] Error writing audit log to postgres:', e);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('createAuditLog:no_db');
   }
+
+  memoryAuditLogs.unshift(newLog);
+  if (memoryAuditLogs.length > 1000) {
+    memoryAuditLogs = memoryAuditLogs.slice(0, 1000);
+  }
+  saveToDisk();
 
   return newLog;
 }
 
 export interface TrainingStoreSyncHooks {
-  syncStudent: (maSV: string, patch: { hoTen?: string; lop?: string }) => { updatedCount: number };
-  syncStaffName: (oldFullName: string, newFullName: string) => { updatedCount: number };
-  cleanupStudent: (maSV: string) => void;
-  reconcileStudents: (students: Array<{ maSV: string; hoTen?: string; lop?: string }>) => { updatedCount: number };
+  syncStudent: (maSV: string, patch: { hoTen?: string; lop?: string }) => Promise<{ updatedCount: number }> | { updatedCount: number };
+  syncStaffName: (oldFullName: string, newFullName: string) => Promise<{ updatedCount: number }> | { updatedCount: number };
+  cleanupStudent: (maSV: string) => Promise<void> | void;
+  reconcileStudents: (students: Array<{ maSV: string; hoTen?: string; lop?: string }>) => Promise<{ updatedCount: number }> | { updatedCount: number };
 }
 
 let trainingStoreSyncHooks: TrainingStoreSyncHooks | null = null;
@@ -1995,9 +2120,11 @@ export async function getAllIdMappings() {
     try {
       const res = await pool.query(`SELECT * FROM "id_mapping" ORDER BY "migrated_at" DESC`);
       return res.rows;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('getAllIdMappings', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('getAllIdMappings:no_db');
   }
   return [...memoryIdMapping];
 }
@@ -2025,16 +2152,6 @@ export async function createIdMapping(entry: {
     migratedAt: new Date().toISOString(),
   };
 
-  const existingIdx = memoryIdMapping.findIndex(
-    (m) => m.entityType === entry.entityType && m.sourceTable === entry.sourceTable && m.sourceId === entry.sourceId
-  );
-  if (existingIdx !== -1) {
-    memoryIdMapping[existingIdx] = { ...memoryIdMapping[existingIdx], ...newMapping };
-  } else {
-    memoryIdMapping.push(newMapping);
-  }
-  saveToDisk();
-
   if (pool) {
     try {
       await pool.query(
@@ -2044,10 +2161,24 @@ export async function createIdMapping(entry: {
          SET "canonical_id" = EXCLUDED."canonical_id", "migrated_at" = EXCLUDED."migrated_at"`,
         [newMapping.id, newMapping.entityType, newMapping.sourceTable, newMapping.sourceId, newMapping.canonicalTable, newMapping.canonicalId, newMapping.mappingReason, newMapping.migrationStatus, newMapping.conflictDetails, newMapping.migratedAt]
       );
+      return newMapping;
     } catch (e) {
+      dbModule.assertNoJsonFallbackInProduction('createIdMapping', e);
       console.warn('[DB] Error writing id_mapping to postgres:', e);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('createIdMapping:no_db');
   }
+
+  const existingIdx = memoryIdMapping.findIndex(
+    (m) => m.entityType === entry.entityType && m.sourceTable === entry.sourceTable && m.sourceId === entry.sourceId
+  );
+  if (existingIdx !== -1) {
+    memoryIdMapping[existingIdx] = { ...memoryIdMapping[existingIdx], ...newMapping };
+  } else {
+    memoryIdMapping.push(newMapping);
+  }
+  saveToDisk();
   return newMapping;
 }
 
@@ -2056,9 +2187,11 @@ export async function getAllMigrationConflicts() {
     try {
       const res = await pool.query(`SELECT * FROM "migration_conflict_log" ORDER BY "created_at" DESC`);
       return res.rows;
-    } catch {
-      // fallback
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('getAllMigrationConflicts', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('getAllMigrationConflicts:no_db');
   }
   return [...memoryMigrationConflictLog];
 }
@@ -2086,9 +2219,6 @@ export async function logMigrationConflict(conflict: {
     createdAt: new Date().toISOString(),
   };
 
-  memoryMigrationConflictLog.push(newLog);
-  saveToDisk();
-
   if (pool) {
     try {
       await pool.query(
@@ -2096,10 +2226,17 @@ export async function logMigrationConflict(conflict: {
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
         [newLog.id, newLog.migrationBatch, newLog.tableName, newLog.recordId, newLog.columnName, newLog.conflictType, newLog.rawValue, newLog.expectedReference, newLog.notes, newLog.createdAt]
       );
+      return newLog;
     } catch (e) {
+      dbModule.assertNoJsonFallbackInProduction('logMigrationConflict', e);
       console.warn('[DB] Error writing conflict log to postgres:', e);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('logMigrationConflict:no_db');
   }
+
+  memoryMigrationConflictLog.push(newLog);
+  saveToDisk();
   return newLog;
 }
 
@@ -2197,12 +2334,121 @@ export async function executeDataBackfill(batchTag: string = 'BATCH_20261108_APP
   };
 }
 
-export function getSystemConfig(): Record<string, any> {
-  return { ...memorySystemConfig };
+const SYSTEM_CONFIG_DEFAULT_KEY = 'default';
+
+export async function getSystemConfig(): Promise<Record<string, any>> {
+  if (db) {
+    try {
+      const rows = await db
+        .select()
+        .from(systemConfig)
+        .where(eq(systemConfig.configKey, SYSTEM_CONFIG_DEFAULT_KEY))
+        .limit(1);
+
+      if (rows[0]) {
+        const storedJson =
+          rows[0].configJson && typeof rows[0].configJson === 'object'
+            ? (rows[0].configJson as Record<string, any>)
+            : {};
+        return {
+          ...DEFAULT_SYSTEM_CONFIG,
+          ...storedJson,
+          configVersion: rows[0].version,
+          updatedBy: rows[0].updatedBy || 'system',
+          updatedAt:
+            rows[0].updatedAt instanceof Date
+              ? rows[0].updatedAt.toISOString()
+              : rows[0].updatedAt || undefined,
+        };
+      }
+
+      const initialPayload = { ...DEFAULT_SYSTEM_CONFIG, configVersion: 1 };
+      await db
+        .insert(systemConfig)
+        .values({
+          configKey: SYSTEM_CONFIG_DEFAULT_KEY,
+          configJson: initialPayload,
+          version: 1,
+          updatedBy: 'system',
+          updatedAt: new Date(),
+        })
+        .onConflictDoNothing();
+
+      return { ...initialPayload, updatedBy: 'system' };
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('getSystemConfig', err);
+      console.warn('[DB] getSystemConfig PostgreSQL error (non-prod fallback):', (err as any)?.message);
+    }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('getSystemConfig:no_db');
+  }
+  return { ...DEFAULT_SYSTEM_CONFIG, ...memorySystemConfig };
 }
 
-export function updateSystemConfig(partial: Record<string, any>): Record<string, any> {
-  memorySystemConfig = { ...memorySystemConfig, ...partial };
+export async function updateSystemConfig(
+  partial: Record<string, any>,
+  updatedBy: string = 'admin'
+): Promise<Record<string, any>> {
+  const sanitizedPartial = { ...partial };
+  delete sanitizedPartial.configVersion;
+  delete sanitizedPartial.updatedBy;
+  delete sanitizedPartial.updatedAt;
+
+  if (db) {
+    try {
+      const existingRows = await db
+        .select()
+        .from(systemConfig)
+        .where(eq(systemConfig.configKey, SYSTEM_CONFIG_DEFAULT_KEY))
+        .limit(1);
+
+      const existingRow = existingRows[0];
+      const existingJson =
+        existingRow?.configJson && typeof existingRow.configJson === 'object'
+          ? (existingRow.configJson as Record<string, any>)
+          : {};
+      const nextVersion = (existingRow?.version ?? 0) + 1;
+      const now = new Date();
+      const mergedPayload: Record<string, any> = {
+        ...DEFAULT_SYSTEM_CONFIG,
+        ...existingJson,
+        ...sanitizedPartial,
+        configVersion: nextVersion,
+      };
+
+      await db
+        .insert(systemConfig)
+        .values({
+          configKey: SYSTEM_CONFIG_DEFAULT_KEY,
+          configJson: mergedPayload,
+          version: nextVersion,
+          updatedBy,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: systemConfig.configKey,
+          set: {
+            configJson: mergedPayload,
+            version: nextVersion,
+            updatedBy,
+            updatedAt: now,
+          },
+        });
+
+      return {
+        ...mergedPayload,
+        updatedBy,
+        updatedAt: now.toISOString(),
+      };
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('updateSystemConfig', err);
+      console.warn('[DB] updateSystemConfig PostgreSQL error (non-prod fallback):', (err as any)?.message);
+    }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('updateSystemConfig:no_db');
+  }
+
+  memorySystemConfig = { ...DEFAULT_SYSTEM_CONFIG, ...memorySystemConfig, ...sanitizedPartial };
   saveToDisk();
   return { ...memorySystemConfig };
 }
@@ -2293,6 +2539,7 @@ export async function syncStudentAcrossTables(
   }
 
   // 2. Sync denormalized student fields in PostgreSQL (when connected)
+  let pgSynced = false;
   if (db) {
     try {
       if (hasHoTen) {
@@ -2322,95 +2569,102 @@ export async function syncStudentAcrossTables(
         const tkbRes = await db.update(thoiKhoaBieu).set(tkbPatch).where(ilike(thoiKhoaBieu.maSV, clean)).returning({ id: thoiKhoaBieu.id });
         counts.schedule += tkbRes.length;
       }
+      pgSynced = true;
     } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('syncStudentAcrossTables', err);
       console.warn('[SyncStudent] Error syncing PostgreSQL tables:', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('syncStudentAcrossTables:no_db');
   }
 
-  // 3. Sync in-memory fallback repositories + persist to disk
-  let memChanged = false;
-  if (hasHoTen) {
-    for (const d of memoryDiem) {
-      if (d.maSV?.trim().toLowerCase() === clean && d.hoTenSV !== patch.hoTen) {
-        d.hoTenSV = patch.hoTen;
-        memChanged = true;
-        if (!db) counts.grades++;
-      }
-    }
-    for (const tl of memoryThiLaiHocLai) {
-      if (tl.maSV?.trim().toLowerCase() === clean && tl.hoTenSV !== patch.hoTen) {
-        tl.hoTenSV = patch.hoTen;
-        memChanged = true;
-        if (!db) counts.retakes++;
-      }
-    }
-  }
-  if (hasHoTen || hasLop) {
-    for (const rl of memoryRenLuyen) {
-      if (rl.maSV?.trim().toLowerCase() === clean) {
-        let rowChanged = false;
-        if (hasHoTen && rl.hoTenSV !== patch.hoTen) {
-          rl.hoTenSV = patch.hoTen;
-          rowChanged = true;
-        }
-        if (hasLop && rl.lop !== patch.lop) {
-          rl.lop = patch.lop;
-          rowChanged = true;
-        }
-        if (rowChanged) {
+  // 3. Sync in-memory fallback repositories + persist to disk (ONLY when PG did not handle it)
+  if (!pgSynced) {
+    let memChanged = false;
+    if (hasHoTen) {
+      for (const d of memoryDiem) {
+        if (d.maSV?.trim().toLowerCase() === clean && d.hoTenSV !== patch.hoTen) {
+          d.hoTenSV = patch.hoTen;
           memChanged = true;
-          if (!db) counts.training++;
+          counts.grades++;
         }
       }
-    }
-    for (const dd of memoryDiemDanh) {
-      if (dd.maSV?.trim().toLowerCase() === clean) {
-        let rowChanged = false;
-        if (hasHoTen && dd.hoTenSV !== patch.hoTen) {
-          dd.hoTenSV = patch.hoTen;
-          rowChanged = true;
-        }
-        if (hasLop && dd.lop !== patch.lop) {
-          dd.lop = patch.lop;
-          rowChanged = true;
-        }
-        if (rowChanged) {
+      for (const tl of memoryThiLaiHocLai) {
+        if (tl.maSV?.trim().toLowerCase() === clean && tl.hoTenSV !== patch.hoTen) {
+          tl.hoTenSV = patch.hoTen;
           memChanged = true;
-          if (!db) counts.attendance++;
+          counts.retakes++;
         }
       }
     }
-  }
-  if (hasLop || hasLopId) {
-    for (const tkb of memoryThoiKhoaBieu) {
-      if (tkb.maSV?.trim().toLowerCase() === clean) {
-        let rowChanged = false;
-        if (hasLop && tkb.lop !== patch.lop) {
-          tkb.lop = patch.lop;
-          rowChanged = true;
+    if (hasHoTen || hasLop) {
+      for (const rl of memoryRenLuyen) {
+        if (rl.maSV?.trim().toLowerCase() === clean) {
+          let rowChanged = false;
+          if (hasHoTen && rl.hoTenSV !== patch.hoTen) {
+            rl.hoTenSV = patch.hoTen;
+            rowChanged = true;
+          }
+          if (hasLop && rl.lop !== patch.lop) {
+            rl.lop = patch.lop;
+            rowChanged = true;
+          }
+          if (rowChanged) {
+            memChanged = true;
+            counts.training++;
+          }
         }
-        const nextLopId = hasLopId ? patch.lopId : patch.lop;
-        if (nextLopId !== undefined && tkb.lopID !== nextLopId) {
-          tkb.lopID = nextLopId;
-          rowChanged = true;
-        }
-        if (rowChanged) {
-          memChanged = true;
-          if (!db) counts.schedule++;
+      }
+      for (const dd of memoryDiemDanh) {
+        if (dd.maSV?.trim().toLowerCase() === clean) {
+          let rowChanged = false;
+          if (hasHoTen && dd.hoTenSV !== patch.hoTen) {
+            dd.hoTenSV = patch.hoTen;
+            rowChanged = true;
+          }
+          if (hasLop && dd.lop !== patch.lop) {
+            dd.lop = patch.lop;
+            rowChanged = true;
+          }
+          if (rowChanged) {
+            memChanged = true;
+            counts.attendance++;
+          }
         }
       }
     }
-  }
-  if (memChanged) {
-    saveToDisk();
+    if (hasLop || hasLopId) {
+      for (const tkb of memoryThoiKhoaBieu) {
+        if (tkb.maSV?.trim().toLowerCase() === clean) {
+          let rowChanged = false;
+          if (hasLop && tkb.lop !== patch.lop) {
+            tkb.lop = patch.lop;
+            rowChanged = true;
+          }
+          const nextLopId = hasLopId ? patch.lopId : patch.lop;
+          if (nextLopId !== undefined && tkb.lopID !== nextLopId) {
+            tkb.lopID = nextLopId;
+            rowChanged = true;
+          }
+          if (rowChanged) {
+            memChanged = true;
+            counts.schedule++;
+          }
+        }
+      }
+    }
+    if (memChanged) {
+      saveToDisk();
+    }
   }
 
   // 4. Sync Training Point module storage via decoupled hook
   if ((hasHoTen || hasLop) && trainingStoreSyncHooks) {
     try {
-      const res = trainingStoreSyncHooks.syncStudent(maSV, { hoTen: patch.hoTen, lop: patch.lop });
+      const res = await trainingStoreSyncHooks.syncStudent(maSV, { hoTen: patch.hoTen, lop: patch.lop });
       counts.trainingEngine = res.updatedCount;
     } catch (err) {
+      if (dbModule.isServiceUnavailableError(err)) throw err;
       console.warn('[SyncStudent] Error syncing training store:', err);
     }
   }
@@ -2436,6 +2690,7 @@ export async function syncStaffNameAcrossTables(
     return counts;
   }
 
+  let pgSynced = false;
   if (db) {
     try {
       const tkbRes = await db
@@ -2465,52 +2720,59 @@ export async function syncStaffNameAcrossTables(
         .where(ilike(renLuyen.nguoiDanhGia, cleanOld))
         .returning({ id: renLuyen.id });
       counts.training += rlRes.length;
+      pgSynced = true;
     } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('syncStaffNameAcrossTables', err);
       console.warn('[SyncStaff] Error syncing PostgreSQL tables:', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('syncStaffNameAcrossTables:no_db');
   }
 
-  const oldLower = cleanOld.toLowerCase();
-  let memChanged = false;
+  if (!pgSynced) {
+    const oldLower = cleanOld.toLowerCase();
+    let memChanged = false;
 
-  for (const tkb of memoryThoiKhoaBieu) {
-    if (tkb.giangVien?.trim().toLowerCase() === oldLower && tkb.giangVien !== cleanNew) {
-      tkb.giangVien = cleanNew;
-      memChanged = true;
-      if (!db) counts.schedule++;
+    for (const tkb of memoryThoiKhoaBieu) {
+      if (tkb.giangVien?.trim().toLowerCase() === oldLower && tkb.giangVien !== cleanNew) {
+        tkb.giangVien = cleanNew;
+        memChanged = true;
+        counts.schedule++;
+      }
     }
-  }
-  for (const tb of memoryThongBaoKiemTra) {
-    if (tb.giangVienTao?.trim().toLowerCase() === oldLower && tb.giangVienTao !== cleanNew) {
-      tb.giangVienTao = cleanNew;
-      memChanged = true;
-      if (!db) counts.examNotices++;
+    for (const tb of memoryThongBaoKiemTra) {
+      if (tb.giangVienTao?.trim().toLowerCase() === oldLower && tb.giangVienTao !== cleanNew) {
+        tb.giangVienTao = cleanNew;
+        memChanged = true;
+        counts.examNotices++;
+      }
     }
-  }
-  for (const dd of memoryDiemDanh) {
-    if (dd.nguoiDiemDanh?.trim().toLowerCase() === oldLower && dd.nguoiDiemDanh !== cleanNew) {
-      dd.nguoiDiemDanh = cleanNew;
-      memChanged = true;
-      if (!db) counts.attendance++;
+    for (const dd of memoryDiemDanh) {
+      if (dd.nguoiDiemDanh?.trim().toLowerCase() === oldLower && dd.nguoiDiemDanh !== cleanNew) {
+        dd.nguoiDiemDanh = cleanNew;
+        memChanged = true;
+        counts.attendance++;
+      }
     }
-  }
-  for (const rl of memoryRenLuyen) {
-    if (rl.nguoiDanhGia?.trim().toLowerCase() === oldLower && rl.nguoiDanhGia !== cleanNew) {
-      rl.nguoiDanhGia = cleanNew;
-      memChanged = true;
-      if (!db) counts.training++;
+    for (const rl of memoryRenLuyen) {
+      if (rl.nguoiDanhGia?.trim().toLowerCase() === oldLower && rl.nguoiDanhGia !== cleanNew) {
+        rl.nguoiDanhGia = cleanNew;
+        memChanged = true;
+        counts.training++;
+      }
     }
-  }
 
-  if (memChanged) {
-    saveToDisk();
+    if (memChanged) {
+      saveToDisk();
+    }
   }
 
   if (trainingStoreSyncHooks) {
     try {
-      const trRes = trainingStoreSyncHooks.syncStaffName(cleanOld, cleanNew);
+      const trRes = await trainingStoreSyncHooks.syncStaffName(cleanOld, cleanNew);
       counts.trainingEngine = trRes.updatedCount;
     } catch (err) {
+      if (dbModule.isServiceUnavailableError(err)) throw err;
       console.warn('[SyncStaff] Error syncing training store:', err);
     }
   }
@@ -2524,6 +2786,7 @@ export async function deleteStudentCascadeCore(maSV: string): Promise<void> {
 
   await deleteSinhVien(maSV);
 
+  let pgDeleted = false;
   if (db) {
     try {
       await db.delete(diem).where(ilike(diem.maSV, clean));
@@ -2531,22 +2794,29 @@ export async function deleteStudentCascadeCore(maSV: string): Promise<void> {
       await db.delete(thiLaiHocLai).where(ilike(thiLaiHocLai.maSV, clean));
       await db.delete(diemDanh).where(ilike(diemDanh.maSV, clean));
       await db.delete(thoiKhoaBieu).where(ilike(thoiKhoaBieu.maSV, clean));
+      pgDeleted = true;
     } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('deleteStudentCascadeCore', err);
       console.warn('[DeleteStudentCascade] Error deleting related PostgreSQL rows:', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('deleteStudentCascadeCore:no_db');
   }
 
-  memoryDiem = memoryDiem.filter((d) => d.maSV?.trim().toLowerCase() !== clean);
-  memoryRenLuyen = memoryRenLuyen.filter((r) => r.maSV?.trim().toLowerCase() !== clean);
-  memoryThiLaiHocLai = memoryThiLaiHocLai.filter((t) => t.maSV?.trim().toLowerCase() !== clean);
-  memoryDiemDanh = memoryDiemDanh.filter((d) => d.maSV?.trim().toLowerCase() !== clean);
-  memoryThoiKhoaBieu = memoryThoiKhoaBieu.filter((t) => t.maSV?.trim().toLowerCase() !== clean);
-  saveToDisk();
+  if (!pgDeleted) {
+    memoryDiem = memoryDiem.filter((d) => d.maSV?.trim().toLowerCase() !== clean);
+    memoryRenLuyen = memoryRenLuyen.filter((r) => r.maSV?.trim().toLowerCase() !== clean);
+    memoryThiLaiHocLai = memoryThiLaiHocLai.filter((t) => t.maSV?.trim().toLowerCase() !== clean);
+    memoryDiemDanh = memoryDiemDanh.filter((d) => d.maSV?.trim().toLowerCase() !== clean);
+    memoryThoiKhoaBieu = memoryThoiKhoaBieu.filter((t) => t.maSV?.trim().toLowerCase() !== clean);
+    saveToDisk();
+  }
 
   if (trainingStoreSyncHooks) {
     try {
-      trainingStoreSyncHooks.cleanupStudent(maSV);
+      await trainingStoreSyncHooks.cleanupStudent(maSV);
     } catch (err) {
+      if (dbModule.isServiceUnavailableError(err)) throw err;
       console.warn('[DeleteStudentCascade] Error cleaning up training store:', err);
     }
   }
@@ -2580,9 +2850,13 @@ export async function syncSubjectAcrossTables(
         const tbRes = await db.update(thongBaoKiemTra).set({ tenMH: patch.tenMH }).where(ilike(thongBaoKiemTra.maMH, clean)).returning({ id: thongBaoKiemTra.id });
         counts.examNotices += tbRes.length;
       }
+      return counts;
     } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('syncSubjectAcrossTables', err);
       console.warn('[SyncSubject] Error syncing PostgreSQL tables:', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('syncSubjectAcrossTables:no_db');
   }
 
   let changed = false;
@@ -2600,7 +2874,7 @@ export async function syncSubjectAcrossTables(
         }
         if (rowChanged) {
           changed = true;
-          if (!db) counts[key]++;
+          counts[key]++;
         }
       }
     }
@@ -2614,14 +2888,14 @@ export async function syncSubjectAcrossTables(
       if (row.maMH?.trim().toLowerCase() === clean && row.tenMH !== patch.tenMH) {
         row.tenMH = patch.tenMH;
         changed = true;
-        if (!db) counts.attendance++;
+        counts.attendance++;
       }
     }
     for (const row of memoryThongBaoKiemTra) {
       if (row.maMH?.trim().toLowerCase() === clean && row.tenMH !== patch.tenMH) {
         row.tenMH = patch.tenMH;
         changed = true;
-        if (!db) counts.examNotices++;
+        counts.examNotices++;
       }
     }
   }
@@ -2655,9 +2929,13 @@ export async function syncNamHocAcrossTables(
       if (oldTenNamHoc) tlConds.push(eq(thiLaiHocLai.namHoc, oldTenNamHoc));
       const rRes = await db.update(thiLaiHocLai).set({ namHoc: newTenNamHoc }).where(or(...tlConds)).returning({ id: thiLaiHocLai.id });
       updated += rRes.length;
+      return updated;
     } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('syncNamHocAcrossTables', err);
       console.warn('[SyncNamHoc] Error syncing PostgreSQL tables:', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('syncNamHocAcrossTables:no_db');
   }
 
   let changed = false;
@@ -2666,7 +2944,7 @@ export async function syncNamHocAcrossTables(
       if (row.namHoc !== newTenNamHoc) {
         row.namHoc = newTenNamHoc;
         changed = true;
-        if (!db) updated++;
+        updated++;
       }
     }
   }
@@ -2675,7 +2953,7 @@ export async function syncNamHocAcrossTables(
       if (row.namHoc !== newTenNamHoc) {
         row.namHoc = newTenNamHoc;
         changed = true;
-        if (!db) updated++;
+        updated++;
       }
     }
   }
@@ -2684,7 +2962,7 @@ export async function syncNamHocAcrossTables(
       if (row.namHoc !== newTenNamHoc) {
         row.namHoc = newTenNamHoc;
         changed = true;
-        if (!db) updated++;
+        updated++;
       }
     }
   }
@@ -2692,7 +2970,7 @@ export async function syncNamHocAcrossTables(
     if (oldTenNamHoc && row.namHoc === oldTenNamHoc && row.namHoc !== newTenNamHoc) {
       row.namHoc = newTenNamHoc;
       changed = true;
-      if (!db) updated++;
+      updated++;
     }
   }
   if (changed) saveToDisk();
@@ -2723,9 +3001,13 @@ export async function syncHocKyAcrossTables(
       if (oldTenHocKy) tlConds.push(eq(thiLaiHocLai.hocKy, oldTenHocKy));
       const rRes = await db.update(thiLaiHocLai).set({ hocKy: newTenHocKy }).where(or(...tlConds)).returning({ id: thiLaiHocLai.id });
       updated += rRes.length;
+      return updated;
     } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('syncHocKyAcrossTables', err);
       console.warn('[SyncHocKy] Error syncing PostgreSQL tables:', err);
     }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('syncHocKyAcrossTables:no_db');
   }
 
   let changed = false;
@@ -2734,7 +3016,7 @@ export async function syncHocKyAcrossTables(
       if (row.hocKy !== newTenHocKy) {
         row.hocKy = newTenHocKy;
         changed = true;
-        if (!db) updated++;
+        updated++;
       }
     }
   }
@@ -2743,7 +3025,7 @@ export async function syncHocKyAcrossTables(
       if (row.hocKy !== newTenHocKy) {
         row.hocKy = newTenHocKy;
         changed = true;
-        if (!db) updated++;
+        updated++;
       }
     }
   }
@@ -2752,7 +3034,7 @@ export async function syncHocKyAcrossTables(
       if (row.hocKy !== newTenHocKy) {
         row.hocKy = newTenHocKy;
         changed = true;
-        if (!db) updated++;
+        updated++;
       }
     }
   }
@@ -2760,7 +3042,7 @@ export async function syncHocKyAcrossTables(
     if (oldTenHocKy && row.hocKy === oldTenHocKy && row.hocKy !== newTenHocKy) {
       row.hocKy = newTenHocKy;
       changed = true;
-      if (!db) updated++;
+      updated++;
     }
   }
   if (changed) saveToDisk();
@@ -2817,11 +3099,12 @@ export async function reconcileCoreTablesWithCanonical(): Promise<{
   // Reconcile training engine storage in bulk via decoupled hook
   if (trainingStoreSyncHooks) {
     try {
-      const tr = trainingStoreSyncHooks.reconcileStudents(
+      const tr = await trainingStoreSyncHooks.reconcileStudents(
         students.map((s: any) => ({ maSV: s.maSV, hoTen: s.hoTen, lop: s.lop }))
       );
       repaired.trainingEngine += tr.updatedCount;
     } catch (err) {
+      if (dbModule.isServiceUnavailableError(err)) throw err;
       console.warn('[Reconcile] Training store reconciliation skipped:', err);
     }
   }

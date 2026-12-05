@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, useId } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useId, useRef } from 'react';
 import { exportSchoolExcelReport, formatViDateShort } from '../../utils/excelReportBuilder';
 import {
   Award,
@@ -24,7 +24,7 @@ import {
   Pencil,
 } from 'lucide-react';
 
-import { SinhVien, UserRole, User } from '../../types';
+import { SinhVien, UserRole, User, RenLuyen } from '../../types';
 import {
   ScoreCategory,
   ClassOfficerRole,
@@ -65,8 +65,8 @@ interface TrainingPointModuleProps {
   isLoading?: boolean;
   loadError?: string | null;
   onRetryLoad?: () => void;
-  // Backward compatibility props
-  trainingPoints?: unknown[];
+  // Persisted training point records from core DB (used for period alignment & year catalog)
+  trainingPoints?: RenLuyen[];
   onSaveComment?: unknown;
   onImportExcel?: unknown;
   onUpdateTrainingPoint?: unknown;
@@ -146,6 +146,7 @@ const getAppealStatusMeta = (st: AppealStatus): { label: string; variant: Status
 
 export const TrainingPointModule: React.FC<TrainingPointModuleProps> = ({
   students,
+  trainingPoints = [],
   userRole,
   currentStudentCode,
   currentUser,
@@ -167,10 +168,56 @@ export const TrainingPointModule: React.FC<TrainingPointModuleProps> = ({
   }, [isStudentRole, activeTab]);
 
   const now = useMemo(() => new Date(), []);
-  const [selectedMonth, setSelectedMonth] = useState<number>(() => now.getMonth() + 1);
-  const [selectedYear, setSelectedYear] = useState<number>(() => now.getFullYear());
+  const currentCalMonth = now.getMonth() + 1;
+  const currentCalYear = now.getFullYear();
+
+  const latestTrainingPeriodKey = useMemo(() => {
+    const validRecords = trainingPoints.filter(
+      (r) =>
+        typeof r.thang === 'number' &&
+        r.thang >= 1 &&
+        r.thang <= 12 &&
+        typeof r.nam === 'number' &&
+        r.nam >= 2000
+    );
+    if (validRecords.length === 0) return '';
+    const hasCurrentMonth = validRecords.some(
+      (r) => r.thang === currentCalMonth && r.nam === currentCalYear
+    );
+    if (hasCurrentMonth) return `${currentCalYear}-${currentCalMonth}`;
+    const latest = [...validRecords].sort((a, b) => b.nam - a.nam || b.thang - a.thang)[0];
+    return `${latest.nam}-${latest.thang}`;
+  }, [trainingPoints, currentCalMonth, currentCalYear]);
+
+  const hasAutoAlignedPeriodRef = useRef(false);
+  const [selectedMonth, setSelectedMonth] = useState<number>(() => {
+    if (latestTrainingPeriodKey) {
+      hasAutoAlignedPeriodRef.current = true;
+      return Number(latestTrainingPeriodKey.split('-')[1]);
+    }
+    return currentCalMonth;
+  });
+  const [selectedYear, setSelectedYear] = useState<number>(() => {
+    if (latestTrainingPeriodKey) {
+      return Number(latestTrainingPeriodKey.split('-')[0]);
+    }
+    return currentCalYear;
+  });
   const [selectedClass, setSelectedClass] = useState<string>('');
   const [searchTerm, setSearchTerm] = useState<string>('');
+
+  useEffect(() => {
+    if (!hasAutoAlignedPeriodRef.current && latestTrainingPeriodKey) {
+      const [yStr, mStr] = latestTrainingPeriodKey.split('-');
+      const yNum = Number(yStr);
+      const mNum = Number(mStr);
+      if (Number.isFinite(yNum) && Number.isFinite(mNum)) {
+        setSelectedYear(yNum);
+        setSelectedMonth(mNum);
+        hasAutoAlignedPeriodRef.current = true;
+      }
+    }
+  }, [latestTrainingPeriodKey]);
 
   const [boardPage, setBoardPage] = useState(1);
   const [boardPageSize, setBoardPageSize] = useState(20);
@@ -382,8 +429,11 @@ export const TrainingPointModule: React.FC<TrainingPointModuleProps> = ({
     trainingMonths.forEach((m) => {
       if (m.year) yearSet.add(m.year);
     });
+    trainingPoints.forEach((r) => {
+      if (typeof r.nam === 'number' && r.nam >= 2000) yearSet.add(r.nam);
+    });
     return Array.from(yearSet).sort((a, b) => a - b);
-  }, [trainingMonths, selectedYear, now]);
+  }, [trainingMonths, trainingPoints, selectedYear, now]);
 
   const currentMonthObj = useMemo(() => {
     return (

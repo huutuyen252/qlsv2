@@ -86,6 +86,7 @@ interface ScheduleModuleProps {
   isLoading?: boolean;
   loadError?: string | null;
   onRetryLoad?: () => void;
+  openAttendanceTrigger?: number;
 }
 
 const getMondayOfDate = (d: Date): Date => {
@@ -124,7 +125,7 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
   schedule,
   students,
   subjects = [],
-  activeSemester,
+  activeSemester: _activeSemester,
   userRole = 'STUDENT',
   userPermissions,
   currentStudentCode,
@@ -137,6 +138,7 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
   isLoading = false,
   loadError = null,
   onRetryLoad,
+  openAttendanceTrigger = 0,
 }) => {
   const addModalTitleId = useId();
   const importModalTitleId = useId();
@@ -206,7 +208,7 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
   const [selectedStudentMaSV, setSelectedStudentMaSV] = useState<string>(
     currentStudentCode || ''
   );
-  const [filterSemester, setFilterSemester] = useState<string>(activeSemester || 'ALL');
+  const [filterSemester, setFilterSemester] = useState<string>('ALL');
   const [filterNamHoc, setFilterNamHoc] = useState<string>('ALL');
 
   const normalizeNamHocStr = (val: string) => {
@@ -711,6 +713,14 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
       // ignore non-fatal
     }
   };
+
+  useEffect(() => {
+    if (openAttendanceTrigger > 0) {
+      setAttendanceContext(null);
+      setIsAttendanceModalOpen(true);
+      void loadAttendanceAndNotices();
+    }
+  }, [openAttendanceTrigger]);
 
   const loadHolidays = async () => {
     try {
@@ -1454,7 +1464,7 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
     setFilterSemester('ALL');
     setFilterNamHoc('ALL');
     setSelectedClass('ALL');
-    setSelectedWeek(0);
+    setSelectedWeek(1);
   };
 
   if (isLoading && schedule.length === 0) {
@@ -1809,7 +1819,7 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
         <>
           <MetricStrip
             metrics={[
-              { label: 'Môn đang hiển thị', value: uniqueFilteredCoursesCount, dotColor: 'blue' },
+              { label: 'Môn đang hiển thị', value: hasActiveFilters ? uniqueFilteredCoursesCount : 0, dotColor: 'blue' },
               {
                 label: 'Tuần',
                 value:
@@ -1963,6 +1973,14 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
                     <span>Thêm lịch học</span>
                   </button>
                 ) : undefined
+              }
+            />
+          ) : !hasActiveFilters ? (
+            <EmptyState
+              message={
+                userRole === 'STUDENT'
+                  ? 'Vui lòng chọn bộ lọc (Học kỳ, Năm học hoặc Tuần) để hiển thị thời khóa biểu.'
+                  : 'Vui lòng chọn bộ lọc (Lớp, Học kỳ, Năm học hoặc Tuần) để hiển thị thời khóa biểu.'
               }
             />
           ) : (

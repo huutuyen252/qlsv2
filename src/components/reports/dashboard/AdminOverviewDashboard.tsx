@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   BookOpen,
@@ -84,7 +84,36 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
   const [filterFaculty, setFilterFaculty] = useState<string>('ALL');
   const [filterClass, setFilterClass] = useState<string>('ALL');
   const [filterSubject, setFilterSubject] = useState<string>('ALL');
-  const [filterMonth, setFilterMonth] = useState<string>(() => String(new Date().getMonth() + 1));
+  const currentCalMonth = new Date().getMonth() + 1;
+  const latestTrainingMonthKey = useMemo(() => {
+    const validRecords = trainingPoints.filter(
+      (r) => typeof r.thang === 'number' && r.thang >= 1 && r.thang <= 12
+    );
+    if (validRecords.length === 0) return '';
+    if (validRecords.some((r) => r.thang === currentCalMonth)) {
+      return String(currentCalMonth);
+    }
+    const latest = [...validRecords].sort(
+      (a, b) => (Number(b.nam) || 0) - (Number(a.nam) || 0) || b.thang - a.thang
+    )[0];
+    return String(latest.thang);
+  }, [trainingPoints, currentCalMonth]);
+
+  const hasAutoAlignedMonthRef = useRef(false);
+  const [filterMonth, setFilterMonth] = useState<string>(() => {
+    if (latestTrainingMonthKey) {
+      hasAutoAlignedMonthRef.current = true;
+      return latestTrainingMonthKey;
+    }
+    return String(currentCalMonth);
+  });
+
+  useEffect(() => {
+    if (!hasAutoAlignedMonthRef.current && latestTrainingMonthKey) {
+      setFilterMonth(latestTrainingMonthKey);
+      hasAutoAlignedMonthRef.current = true;
+    }
+  }, [latestTrainingMonthKey]);
 
   // Action queue table state
   const [queueSearch, setQueueSearch] = useState<string>('');

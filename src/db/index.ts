@@ -24,7 +24,16 @@ export class ServiceUnavailableError extends Error {
 }
 
 export const isProductionStrictDbMode = (): boolean => {
-  return process.env.NODE_ENV === 'production';
+  return process.env.NODE_ENV === 'production' || process.env.STRICT_DB_MODE === 'true';
+};
+
+export const isServiceUnavailableError = (err: unknown): err is ServiceUnavailableError => {
+  if (!err || typeof err !== 'object') return false;
+  return (
+    err instanceof ServiceUnavailableError ||
+    (err as any).code === 'SERVICE_UNAVAILABLE' ||
+    (err as any).statusCode === 503
+  );
 };
 
 export const hasPostgresConfig = (): boolean => {
@@ -44,8 +53,26 @@ export const assertProductionDatabaseConfigured = (): void => {
 
 export const assertNoJsonFallbackInProduction = (context: string, cause?: unknown): void => {
   if (!isProductionStrictDbMode()) return;
+  const causeMsg =
+    cause instanceof Error
+      ? cause.message
+      : typeof cause === 'string'
+        ? cause
+        : cause
+          ? String(cause)
+          : 'PostgreSQL pool unavailable';
+  console.error(
+    JSON.stringify({
+      level: 'ERROR',
+      event: 'DB_FAIL_CLOSED',
+      code: 'SERVICE_UNAVAILABLE',
+      context,
+      reason: causeMsg,
+      timestamp: new Date().toISOString(),
+    })
+  );
   throw new ServiceUnavailableError(
-    `[Database] Production fail-closed (${context}): PostgreSQL unavailable; local JSON fallback is prohibited in production.`,
+    `[Database] Production fail-closed (${context}): PostgreSQL unavailable; local JSON/memory fallback is prohibited in production.`,
     cause
   );
 };
@@ -145,8 +172,10 @@ export const createPool = (): pg.Pool | null => {
         ? {
             connectionString: dbUrl,
             max: maxConnections,
-            idleTimeoutMillis: 30000,
-            connectionTimeoutMillis: 5000,
+            idleTimeoutMillis: 10000,
+            connectionTimeoutMillis: 10000,
+            keepAlive: true,
+            keepAliveInitialDelayMillis: 10000,
             ssl: sslConfig,
           }
         : {
@@ -156,14 +185,33 @@ export const createPool = (): pg.Pool | null => {
             database: process.env.SQL_DB_NAME,
             port: process.env.SQL_PORT ? Number(process.env.SQL_PORT) : 5432,
             max: maxConnections,
-            idleTimeoutMillis: 30000,
-            connectionTimeoutMillis: 5000,
+            idleTimeoutMillis: 10000,
+            connectionTimeoutMillis: 10000,
+            keepAlive: true,
+            keepAliveInitialDelayMillis: 10000,
             ssl: sslConfig,
           };
 
       global._postgresPool = new Pool(poolConfig);
-      global._postgresPool.on('error', (err) => {
-        console.warn('[PostgreSQL] Unexpected error on idle pool client:', err.message);
+      global._postgresPool.on('error', (err: any) => {
+        const msg = String(err?.message || '');
+        const code = String(err?.code || '');
+        // Cloud SQL scale-to-zero and network proxies routinely close idle backend sockets.
+        // pg.Pool automatically evicts the dead idle client and opens a fresh one on the next query.
+        const isBenignIdleDisconnect =
+          msg.includes('Connection terminated unexpectedly') ||
+          msg.includes('terminating connection due to administrator command') ||
+          msg.includes('Connection terminated') ||
+          code === 'ECONNRESET' ||
+          code === 'EPIPE' ||
+          code === 'ETIMEDOUT' ||
+          code === '57P01' ||
+          code === '57P02' ||
+          code === '57P03';
+        if (isBenignIdleDisconnect) {
+          return;
+        }
+        console.warn('[PostgreSQL] Pool client error:', msg || code || 'unknown');
       });
     } catch (err) {
       if (isProductionStrictDbMode()) {

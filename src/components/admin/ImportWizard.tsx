@@ -78,9 +78,11 @@ const DATA_TYPE_CONFIGS: Record<
     title: 'Điểm Rèn Luyện',
     description: 'Import điểm rèn luyện hàng tháng hoặc từng học kỳ...',
     requiredFields: [
-      { key: 'maSV', label: 'Mã Sinh Viên', aliases: ['masv', 'mã sv', 'mssv'] },
+      { key: 'maSV', label: 'Mã Sinh Viên', aliases: ['masv', 'mã sv', 'mssv', 'mã sinh viên'] },
       { key: 'thang', label: 'Tháng', aliases: ['thang', 'tháng', 'month'] },
       { key: 'nam', label: 'Năm', aliases: ['nam', 'năm', 'year'] },
+      { key: 'namHoc', label: 'Năm Học', aliases: ['namhoc', 'năm học', 'academic_year'] },
+      { key: 'hocKy', label: 'Học Kỳ', aliases: ['hocky', 'học kỳ', 'hk', 'semester'] },
       { key: 'diemRL', label: 'Điểm Rèn Luyện (0-100)', aliases: ['diemrl', 'điểm rl', 'điểm rèn luyện', 'score'] },
       { key: 'xepLoai', label: 'Xếp Loại', aliases: ['xeploai', 'xếp loại', 'grade'] },
     ],
@@ -206,41 +208,57 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({ onSuccess, showToast
         Object.keys(columnMapping).forEach((targetKey) => {
           const sourceHeader = columnMapping[targetKey];
           if (sourceHeader && row[sourceHeader] !== undefined) {
-            item[targetKey] = row[sourceHeader];
+            const rawVal = row[sourceHeader];
+            item[targetKey] = typeof rawVal === 'string' ? rawVal.trim() : rawVal;
           }
         });
         return item;
       });
 
-      let res: { success: boolean; message?: string } = { success: false };
+      let res: { success: boolean; message?: string; importedCount?: number } = { success: false };
 
       if (dataType === 'STUDENTS') {
         res = await apiService.importStudentsExcel(transformedRows);
       } else if (dataType === 'GRADES') {
         res = await apiService.importGradesExcel(transformedRows);
       } else if (dataType === 'SCHEDULE') {
-        res = await apiService.importScheduleExcel(transformedRows);
+        const schedulePayload = transformedRows.map((item) => ({
+          ...item,
+          applyToClass: Boolean(item.lop && !item.maSV),
+        }));
+        res = await apiService.importScheduleExcel(schedulePayload);
       } else if (dataType === 'TRAINING') {
         res = await apiService.importTrainingExcel(transformedRows);
       } else if (dataType === 'SUBJECTS') {
+        let subjectCount = 0;
         for (const sub of transformedRows) {
           if (sub.maMH && sub.tenMH) {
-            await apiService.addSubject({
+            const subRes = await apiService.addSubject({
               maMH: String(sub.maMH).trim(),
               tenMH: String(sub.tenMH).trim(),
               soTinChi: Number(sub.soTinChi) || 3,
               khoaPhuTrach: sub.khoaPhuTrach ? normalizeFacultyName(String(sub.khoaPhuTrach)) : '',
             });
+            if (subRes.success) subjectCount++;
           }
         }
-        res = { success: true, message: `Đã import ${transformedRows.length} môn học thành công` };
+        res = {
+          success: subjectCount > 0,
+          message:
+            subjectCount > 0
+              ? `Đã import ${subjectCount} môn học thành công`
+              : 'Không có môn học hợp lệ nào được lưu',
+          importedCount: subjectCount,
+        };
       }
 
       if (res.success) {
-        setCommittedCount(transformedRows.length);
+        const actualCount =
+          typeof res.importedCount === 'number' ? res.importedCount : transformedRows.length;
+        setCommittedCount(actualCount);
         setCurrentStep(5);
-        onSuccess(dataType, transformedRows.length);
-        showToast(res.message || `Đã import thành công ${transformedRows.length} bản ghi vào CSDL!`);
+        onSuccess(dataType, actualCount);
+        showToast(res.message || `Đã import thành công ${actualCount} bản ghi vào CSDL!`);
       } else {
         showToast(res.message || 'Import dữ liệu thất bại');
       }

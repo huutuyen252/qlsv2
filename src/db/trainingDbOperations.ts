@@ -4,6 +4,7 @@
 import fs from 'fs';
 import path from 'path';
 import { EventEmitter } from 'events';
+import * as dbModule from './index';
 import {
   ScorePolicy,
   ScoreCategory,
@@ -27,8 +28,37 @@ import {
 export const trainingEventBus = new EventEmitter();
 
 const TRAINING_STORE_PATH = path.join(process.cwd(), '.training_point_storage.json');
+const TRAINING_CONFIG_KEY_PREFIX = 'training_engine:';
 
-// Memory tables
+export const TRAINING_ENTITY_KEYS = [
+  'policies',
+  'categories',
+  'baseConfigs',
+  'classifications',
+  'officerRoles',
+  'officerAssignments',
+  'criteria',
+  'trainingMonths',
+  'scoreTransactions',
+  'transactionRevisions',
+  'monthlyAccounts',
+  'appeals',
+  'semesterSummaries',
+  'yearSummaries',
+] as const;
+
+export type TrainingEntityKey = (typeof TRAINING_ENTITY_KEYS)[number];
+
+const CATALOG_ENTITY_KEYS: ReadonlySet<TrainingEntityKey> = new Set([
+  'policies',
+  'categories',
+  'baseConfigs',
+  'classifications',
+  'officerRoles',
+  'criteria',
+]);
+
+// Runtime cache hydrated from authoritative PostgreSQL system_config rows (training_engine:*)
 let policies: ScorePolicy[] = [];
 let categories: ScoreCategory[] = [];
 let baseConfigs: BaseScoreConfig[] = [];
@@ -43,6 +73,70 @@ let monthlyAccounts: MonthlyScoreAccount[] = [];
 let appeals: ScoreAppeal[] = [];
 let semesterSummaries: SemesterScoreSummary[] = [];
 let yearSummaries: YearScoreSummary[] = [];
+
+let hydratedFromPostgres = false;
+const entityVersions = new Map<TrainingEntityKey, number>();
+let persistQueue: Promise<void> = Promise.resolve();
+let renLuyenSyncHandler: ((account: MonthlyScoreAccount) => Promise<void>) | null = null;
+
+export function registerRenLuyenSyncHandler(
+  handler: ((account: MonthlyScoreAccount) => Promise<void>) | null
+): void {
+  renLuyenSyncHandler = handler;
+}
+
+function getEntityStoreMap(): Record<TrainingEntityKey, any[]> {
+  return {
+    policies,
+    categories,
+    baseConfigs,
+    classifications,
+    officerRoles,
+    officerAssignments,
+    criteria,
+    trainingMonths,
+    scoreTransactions,
+    transactionRevisions,
+    monthlyAccounts,
+    appeals,
+    semesterSummaries,
+    yearSummaries,
+  };
+}
+
+function setEntityStore(key: TrainingEntityKey, items: any[]): void {
+  switch (key) {
+    case 'policies': policies = items; break;
+    case 'categories': categories = items; break;
+    case 'baseConfigs': baseConfigs = items; break;
+    case 'classifications': classifications = items; break;
+    case 'officerRoles': officerRoles = items; break;
+    case 'officerAssignments': officerAssignments = items; break;
+    case 'criteria': criteria = items; break;
+    case 'trainingMonths': trainingMonths = items; break;
+    case 'scoreTransactions': scoreTransactions = items; break;
+    case 'transactionRevisions': transactionRevisions = items; break;
+    case 'monthlyAccounts': monthlyAccounts = items; break;
+    case 'appeals': appeals = items; break;
+    case 'semesterSummaries': semesterSummaries = items; break;
+    case 'yearSummaries': yearSummaries = items; break;
+  }
+}
+
+function snapshotEntities(keys: TrainingEntityKey[]): Record<string, any[]> {
+  const map = getEntityStoreMap();
+  const snap: Record<string, any[]> = {};
+  for (const key of keys) {
+    snap[key] = structuredClone(map[key]);
+  }
+  return snap;
+}
+
+function restoreEntities(snap: Record<string, any[]>): void {
+  for (const [key, items] of Object.entries(snap)) {
+    setEntityStore(key as TrainingEntityKey, items);
+  }
+}
 
 // Seed Data mẫu chuẩn mực
 export function initSeedData() {
@@ -395,12 +489,14 @@ export function initSeedData() {
   semesterSummaries = [];
   yearSummaries = [];
 
-  saveToDisk();
+  if (!dbModule.pool && !dbModule.isProductionStrictDbMode()) {
+    saveToDisk();
+  }
 }
 
-// Lưu trữ bền vững ra đĩa (bị vô hiệu hóa ở chế độ production)
+// Lưu trữ cục bộ CHỈ dùng khi không có PostgreSQL ở môi trường dev
 export function saveToDisk() {
-  if (process.env.NODE_ENV === 'production') {
+  if (dbModule.isProductionStrictDbMode() || dbModule.pool) {
     return;
   }
   try {
@@ -426,9 +522,9 @@ export function saveToDisk() {
   }
 }
 
-// Tải dữ liệu từ đĩa (bị vô hiệu hóa ở chế độ production)
+// Tải dữ liệu từ đĩa CHỈ dùng khi không có PostgreSQL ở môi trường dev
 export function loadFromDisk() {
-  if (process.env.NODE_ENV === 'production') {
+  if (dbModule.isProductionStrictDbMode() || dbModule.pool) {
     return;
   }
   try {
@@ -442,14 +538,14 @@ export function loadFromDisk() {
       if (Array.isArray(data.officerRoles) && data.officerRoles.length > 0) officerRoles = data.officerRoles;
       if (Array.isArray(data.officerAssignments)) officerAssignments = data.officerAssignments;
       if (Array.isArray(data.criteria) && data.criteria.length > 0) criteria = data.criteria;
-      if (Array.isArray(data.trainingMonths) && data.trainingMonths.length > 0) trainingMonths = data.trainingMonths;
+      if (Array.isArray(data.trainingMonths)) trainingMonths = data.trainingMonths;
       if (Array.isArray(data.scoreTransactions)) scoreTransactions = data.scoreTransactions;
       if (Array.isArray(data.transactionRevisions)) transactionRevisions = data.transactionRevisions;
       if (Array.isArray(data.monthlyAccounts)) monthlyAccounts = data.monthlyAccounts;
       if (Array.isArray(data.appeals)) appeals = data.appeals;
       if (Array.isArray(data.semesterSummaries)) semesterSummaries = data.semesterSummaries;
       if (Array.isArray(data.yearSummaries)) yearSummaries = data.yearSummaries;
-      console.log(`[TrainingStorage] Loaded: ${policies.length} policies, ${criteria.length} criteria, ${scoreTransactions.length} transactions, ${trainingMonths.length} months`);
+      console.log(`[TrainingStorage] Loaded local dev store: ${policies.length} policies, ${criteria.length} criteria, ${scoreTransactions.length} transactions, ${trainingMonths.length} months`);
     } else {
       initSeedData();
     }
@@ -459,8 +555,270 @@ export function loadFromDisk() {
   }
 }
 
-// Khởi chạy khi nạp module
-loadFromDisk();
+function buildDefaultEntityMap(): Record<TrainingEntityKey, any[]> {
+  const prev = snapshotEntities([...TRAINING_ENTITY_KEYS]);
+  try {
+    initSeedData();
+    return snapshotEntities([...TRAINING_ENTITY_KEYS]) as Record<TrainingEntityKey, any[]>;
+  } finally {
+    restoreEntities(prev);
+  }
+}
+
+export async function initTrainingEnginePersistence(options?: {
+  forceReload?: boolean;
+}): Promise<{
+  source: 'postgres' | 'local';
+  seededKeys: TrainingEntityKey[];
+  loadedCounts: Record<TrainingEntityKey, number>;
+}> {
+  const activePool = dbModule.pool;
+  if (!activePool) {
+    dbModule.assertNoJsonFallbackInProduction('trainingEngine:initPersistence:no_pool');
+    if (policies.length === 0) {
+      loadFromDisk();
+      if (policies.length === 0) initSeedData();
+    }
+    const storeMap = getEntityStoreMap();
+    const loadedCounts = Object.fromEntries(
+      TRAINING_ENTITY_KEYS.map((k) => [k, storeMap[k].length])
+    ) as Record<TrainingEntityKey, number>;
+    return { source: 'local', seededKeys: [], loadedCounts };
+  }
+
+  if (hydratedFromPostgres && !options?.forceReload) {
+    const storeMap = getEntityStoreMap();
+    const loadedCounts = Object.fromEntries(
+      TRAINING_ENTITY_KEYS.map((k) => [k, storeMap[k].length])
+    ) as Record<TrainingEntityKey, number>;
+    return { source: 'postgres', seededKeys: [], loadedCounts };
+  }
+
+  try {
+    const res = await activePool.query(
+      `SELECT config_key, config_json, version
+       FROM system_config
+       WHERE config_key LIKE $1`,
+      [`${TRAINING_CONFIG_KEY_PREFIX}%`]
+    );
+
+    const existingRows = new Map<string, { items: any[]; version: number }>();
+    for (const row of res.rows) {
+      const jsonVal = row.config_json;
+      const items = Array.isArray(jsonVal?.items) ? jsonVal.items : Array.isArray(jsonVal) ? jsonVal : null;
+      if (items !== null) {
+        existingRows.set(row.config_key, { items, version: Number(row.version) || 1 });
+      }
+    }
+
+    let defaults: Record<TrainingEntityKey, any[]> | null = null;
+    const seededKeys: TrainingEntityKey[] = [];
+
+    for (const entityKey of TRAINING_ENTITY_KEYS) {
+      const dbKey = `${TRAINING_CONFIG_KEY_PREFIX}${entityKey}`;
+      const existing = existingRows.get(dbKey);
+      if (existing && (!CATALOG_ENTITY_KEYS.has(entityKey) || existing.items.length > 0)) {
+        setEntityStore(entityKey, structuredClone(existing.items));
+        entityVersions.set(entityKey, existing.version);
+      } else {
+        if (!defaults) defaults = buildDefaultEntityMap();
+        const seedItems = structuredClone(defaults[entityKey]);
+        const nowIso = new Date().toISOString();
+        const payload = {
+          entity: entityKey,
+          schemaVersion: 1,
+          items: seedItems,
+          updatedAt: nowIso,
+        };
+
+        await activePool.query(
+          `INSERT INTO system_config (config_key, config_json, version, updated_by, updated_at)
+           VALUES ($1, $2::jsonb, 1, $3, NOW())
+           ON CONFLICT (config_key) DO NOTHING`,
+          [dbKey, JSON.stringify(payload), 'system_seed']
+        );
+
+        // Re-read authoritative row so concurrent boot never overwrites
+        const verifyRes = await activePool.query(
+          `SELECT config_json, version FROM system_config WHERE config_key = $1 LIMIT 1`,
+          [dbKey]
+        );
+        const verifyRow = verifyRes.rows[0];
+        const persistedItems = Array.isArray(verifyRow?.config_json?.items)
+          ? verifyRow.config_json.items
+          : seedItems;
+        setEntityStore(entityKey, structuredClone(persistedItems));
+        entityVersions.set(entityKey, Number(verifyRow?.version) || 1);
+        seededKeys.push(entityKey);
+      }
+    }
+
+    hydratedFromPostgres = true;
+    const storeMap = getEntityStoreMap();
+    const loadedCounts = Object.fromEntries(
+      TRAINING_ENTITY_KEYS.map((k) => [k, storeMap[k].length])
+    ) as Record<TrainingEntityKey, number>;
+    console.log(
+      `[TrainingPersistence] Hydrated 14 entities from PostgreSQL system_config (policies=${loadedCounts.policies}, criteria=${loadedCounts.criteria}, transactions=${loadedCounts.scoreTransactions}, months=${loadedCounts.trainingMonths}, seeded=${seededKeys.length})`
+    );
+    return { source: 'postgres', seededKeys, loadedCounts };
+  } catch (err) {
+    dbModule.assertNoJsonFallbackInProduction('trainingEngine:initPersistence', err);
+    console.warn('[TrainingPersistence] PostgreSQL hydration failed (non-prod fallback):', (err as any)?.message);
+    if (policies.length === 0) {
+      loadFromDisk();
+      if (policies.length === 0) initSeedData();
+    }
+    const storeMap = getEntityStoreMap();
+    const loadedCounts = Object.fromEntries(
+      TRAINING_ENTITY_KEYS.map((k) => [k, storeMap[k].length])
+    ) as Record<TrainingEntityKey, number>;
+    return { source: 'local', seededKeys: [], loadedCounts };
+  }
+}
+
+export async function ensureTrainingEngineFresh(): Promise<void> {
+  const activePool = dbModule.pool;
+  if (!activePool) {
+    dbModule.assertNoJsonFallbackInProduction('trainingEngine:ensureFresh:no_pool');
+    if (policies.length === 0) {
+      loadFromDisk();
+      if (policies.length === 0) initSeedData();
+    }
+    return;
+  }
+
+  if (!hydratedFromPostgres) {
+    await initTrainingEnginePersistence();
+    return;
+  }
+
+  try {
+    const versionRes = await activePool.query(
+      `SELECT config_key, version FROM system_config WHERE config_key LIKE $1`,
+      [`${TRAINING_CONFIG_KEY_PREFIX}%`]
+    );
+
+    const staleDbKeys: string[] = [];
+    for (const row of versionRes.rows) {
+      const entityKey = String(row.config_key).slice(TRAINING_CONFIG_KEY_PREFIX.length) as TrainingEntityKey;
+      if (!TRAINING_ENTITY_KEYS.includes(entityKey)) continue;
+      const dbVer = Number(row.version) || 1;
+      if (entityVersions.get(entityKey) !== dbVer) {
+        staleDbKeys.push(row.config_key);
+      }
+    }
+
+    if (staleDbKeys.length > 0) {
+      const reloadRes = await activePool.query(
+        `SELECT config_key, config_json, version FROM system_config WHERE config_key = ANY($1)`,
+        [staleDbKeys]
+      );
+      for (const row of reloadRes.rows) {
+        const entityKey = String(row.config_key).slice(TRAINING_CONFIG_KEY_PREFIX.length) as TrainingEntityKey;
+        if (!TRAINING_ENTITY_KEYS.includes(entityKey)) continue;
+        const items = Array.isArray(row.config_json?.items) ? row.config_json.items : [];
+        setEntityStore(entityKey, structuredClone(items));
+        entityVersions.set(entityKey, Number(row.version) || 1);
+      }
+    }
+  } catch (err) {
+    dbModule.assertNoJsonFallbackInProduction('trainingEngine:ensureFresh', err);
+    console.warn('[TrainingPersistence] Freshness check failed (non-prod fallback):', (err as any)?.message);
+  }
+}
+
+export async function persistTrainingEntities(
+  keys: TrainingEntityKey[],
+  updatedBy: string = 'system'
+): Promise<void> {
+  const uniqueKeys = Array.from(new Set(keys));
+  if (uniqueKeys.length === 0) return;
+
+  const activePool = dbModule.pool;
+  if (!activePool) {
+    dbModule.assertNoJsonFallbackInProduction('trainingEngine:persist:no_pool');
+    saveToDisk();
+    return;
+  }
+
+  const runPersist = async () => {
+    const client = await activePool.connect();
+    try {
+      await client.query('BEGIN');
+      const storeMap = getEntityStoreMap();
+      const nowIso = new Date().toISOString();
+      for (const entityKey of uniqueKeys) {
+        const dbKey = `${TRAINING_CONFIG_KEY_PREFIX}${entityKey}`;
+        const payload = {
+          entity: entityKey,
+          schemaVersion: 1,
+          items: storeMap[entityKey],
+          updatedAt: nowIso,
+        };
+        const res = await client.query(
+          `INSERT INTO system_config (config_key, config_json, version, updated_by, updated_at)
+           VALUES ($1, $2::jsonb, 1, $3, NOW())
+           ON CONFLICT (config_key) DO UPDATE
+           SET config_json = EXCLUDED.config_json,
+               version = system_config.version + 1,
+               updated_by = EXCLUDED.updated_by,
+               updated_at = NOW()
+           RETURNING version`,
+          [dbKey, JSON.stringify(payload), updatedBy]
+        );
+        if (res.rows[0]?.version !== undefined) {
+          entityVersions.set(entityKey, Number(res.rows[0].version));
+        }
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    } finally {
+      client.release();
+    }
+  };
+
+  const next = persistQueue.then(runPersist, runPersist);
+  persistQueue = next.catch(() => {});
+  await next;
+}
+
+async function runAtomicTrainingMutation<T>(
+  affectedKeys: TrainingEntityKey[],
+  updatedBy: string,
+  mutator: () => T
+): Promise<T> {
+  await ensureTrainingEngineFresh();
+  const prevSnap = snapshotEntities(affectedKeys);
+  const result = mutator();
+  try {
+    await persistTrainingEntities(affectedKeys, updatedBy);
+    return result;
+  } catch (err) {
+    restoreEntities(prevSnap);
+    dbModule.assertNoJsonFallbackInProduction(`trainingEngine:persist(${affectedKeys.join(',')})`, err);
+    throw err;
+  }
+}
+
+export function resetTrainingEngineRuntimeCacheForTest(): void {
+  hydratedFromPostgres = false;
+  entityVersions.clear();
+  for (const key of TRAINING_ENTITY_KEYS) {
+    setEntityStore(key, []);
+  }
+}
+
+// Chỉ nạp từ file cục bộ ở môi trường dev khi không có PostgreSQL; khi có PostgreSQL sẽ hydrate từ system_config khi khởi động
+if (!dbModule.pool && !dbModule.isProductionStrictDbMode()) {
+  loadFromDisk();
+}
 
 // ==========================================
 // THUẬT TOÁN TÍNH ĐIỂM CHUẨN MỰC
@@ -522,7 +880,7 @@ export function getClassificationForScore(score: number, policyId?: string): str
  * Điểm được công nhận của nhóm = MIN(Điểm tối đa nhóm, MAX(0, Điểm thô của nhóm))
  * Tổng điểm tháng = MIN(100, Cat1_Recognized + Cat2_Recognized + Cat3_Recognized)
  */
-export function calculateStudentMonthlyScore(
+export function computeStudentMonthlyScoreReadOnly(
   studentCode: string,
   month: number,
   year: number,
@@ -565,26 +923,22 @@ export function calculateStudentMonthlyScore(
   }
 
   // Chặn giới hạn cho từng nhóm:
-  // Cat 1: Max 35, Min 0
   const cat1Raw = base.cat1 + cat1Delta;
   const cat1Recognized = Math.min(35, Math.max(0, cat1Raw));
 
-  // Cat 2: Max 35, Min 0
   const cat2Raw = base.cat2 + cat2Delta;
   const cat2Recognized = Math.min(35, Math.max(0, cat2Raw));
 
-  // Cat 3: Max 30, Min 0
   const cat3Raw = base.cat3 + cat3Delta;
   const cat3Recognized = Math.min(30, Math.max(0, cat3Raw));
 
-  // Tổng điểm tháng
   const totalOfficial = Math.min(100, Math.max(0, cat1Recognized + cat2Recognized + cat3Recognized));
   const classification = getClassificationForScore(totalOfficial);
 
   const accountId = `ACC-${studentCode}-${year}-${month}`;
   const existingAcc = monthlyAccounts.find((a) => a.id === accountId);
 
-  const account: MonthlyScoreAccount = {
+  return {
     id: accountId,
     studentCode,
     studentName: studentName || existingAcc?.studentName || studentCode,
@@ -611,19 +965,38 @@ export function calculateStudentMonthlyScore(
     classification,
     pendingTransactionsCount: pendingTxs.length,
     monthStatus: tMonth.status,
-    lastCalculatedAt: new Date().toISOString(),
+    lastCalculatedAt: existingAcc?.lastCalculatedAt || new Date().toISOString(),
   };
+}
 
-  const idx = monthlyAccounts.findIndex((a) => a.id === accountId);
-  if (idx >= 0) {
-    monthlyAccounts[idx] = account;
-  } else {
-    monthlyAccounts.push(account);
+export async function calculateStudentMonthlyScore(
+  studentCode: string,
+  month: number,
+  year: number,
+  studentName?: string,
+  classId?: string,
+  updatedBy: string = 'system'
+): Promise<MonthlyScoreAccount> {
+  const account = await runAtomicTrainingMutation(['monthlyAccounts'], updatedBy, () => {
+    const computed = {
+      ...computeStudentMonthlyScoreReadOnly(studentCode, month, year, studentName, classId),
+      lastCalculatedAt: new Date().toISOString(),
+    };
+    const idx = monthlyAccounts.findIndex((a) => a.id === computed.id);
+    if (idx >= 0) {
+      monthlyAccounts[idx] = computed;
+    } else {
+      monthlyAccounts.push(computed);
+    }
+    return computed;
+  });
+
+  // Đồng bộ sang bảng PostgreSQL ren_luyen CHỈ khi phát sinh ghi nhận/thay đổi điểm chính thức
+  if (renLuyenSyncHandler) {
+    await renLuyenSyncHandler(account);
   }
 
-  saveToDisk();
-
-  // Phát tín hiệu Realtime (đồng bộ sang bảng ren_luyen được đăng ký tại tầng adapter trainingPointRoutes)
+  // Phát tín hiệu Realtime SSE
   trainingEventBus.emit('score.monthly.updated', account);
 
   return account;
@@ -664,29 +1037,45 @@ export function getOfficerAssignments(params?: { classId?: string; studentCode?:
   return list;
 }
 
-export function createOfficerAssignment(data: Partial<ClassOfficerAssignment>): ClassOfficerAssignment {
-  const role = officerRoles.find((r) => r.id === data.roleId || r.code === data.roleCode);
-  const now = new Date().toISOString();
-  const newAssignment: ClassOfficerAssignment = {
-    id: `ASSIGN-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-    studentCode: data.studentCode!,
-    studentName: data.studentName || data.studentCode,
-    classId: data.classId || 'Chưa phân lớp',
-    roleId: role?.id || 'ROLE-UV',
-    roleCode: role?.code || 'MEMBER',
-    roleName: role?.name || 'Ủy viên Ban cán sự',
-    academicYear: data.academicYear || '2026-2027',
-    validFrom: data.validFrom || new Date().toISOString().split('T')[0],
-    validTo: data.validTo,
-    assignedBy: data.assignedBy || 'admin',
-    status: 'ACTIVE',
-    note: data.note,
-    createdAt: now,
-    updatedAt: now,
-  };
-  officerAssignments.push(newAssignment);
-  saveToDisk();
-  return newAssignment;
+export function getSemesterSummaries(): SemesterScoreSummary[] {
+  return [...semesterSummaries];
+}
+
+export function getYearSummaries(): YearScoreSummary[] {
+  return [...yearSummaries];
+}
+
+export function getTransactionRevisions(transactionId?: string): ScoreTransactionRevision[] {
+  if (transactionId) return transactionRevisions.filter((r) => r.transactionId === transactionId);
+  return [...transactionRevisions];
+}
+
+export async function createOfficerAssignment(
+  data: Partial<ClassOfficerAssignment>
+): Promise<ClassOfficerAssignment> {
+  return runAtomicTrainingMutation(['officerAssignments'], data.assignedBy || 'admin', () => {
+    const role = officerRoles.find((r) => r.id === data.roleId || r.code === data.roleCode);
+    const now = new Date().toISOString();
+    const newAssignment: ClassOfficerAssignment = {
+      id: `ASSIGN-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      studentCode: data.studentCode!,
+      studentName: data.studentName || data.studentCode,
+      classId: data.classId || 'Chưa phân lớp',
+      roleId: role?.id || 'ROLE-UV',
+      roleCode: role?.code || 'MEMBER',
+      roleName: role?.name || 'Ủy viên Ban cán sự',
+      academicYear: data.academicYear || '2026-2027',
+      validFrom: data.validFrom || new Date().toISOString().split('T')[0],
+      validTo: data.validTo,
+      assignedBy: data.assignedBy || 'admin',
+      status: 'ACTIVE',
+      note: data.note,
+      createdAt: now,
+      updatedAt: now,
+    };
+    officerAssignments.push(newAssignment);
+    return newAssignment;
+  });
 }
 
 export function getCriteria(params?: { categoryId?: string; activeOnly?: boolean }): ScoreCriterion[] {
@@ -855,64 +1244,78 @@ function normalizeAndValidateCriterionInput(
   };
 }
 
-export function createCriterion(input: UpsertCriterionInput): ScoreCriterion {
-  const validated = normalizeAndValidateCriterionInput(input);
-  const id = `CRI-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-  const newCriterion: ScoreCriterion = {
-    id,
-    ...validated,
-    levels: validated.levels?.map((lv, idx) => ({
-      ...lv,
-      id: `LV-${id}-${idx + 1}`,
-      criterionId: id,
-    })),
-  };
+export async function createCriterion(
+  input: UpsertCriterionInput,
+  updatedBy: string = 'admin'
+): Promise<ScoreCriterion> {
+  const newCriterion = await runAtomicTrainingMutation(['criteria'], updatedBy, () => {
+    const validated = normalizeAndValidateCriterionInput(input);
+    const id = `CRI-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const created: ScoreCriterion = {
+      id,
+      ...validated,
+      levels: validated.levels?.map((lv, idx) => ({
+        ...lv,
+        id: `LV-${id}-${idx + 1}`,
+        criterionId: id,
+      })),
+    };
+    criteria.push(created);
+    return created;
+  });
 
-  criteria.push(newCriterion);
-  saveToDisk();
   trainingEventBus.emit('score.criteria.updated', { action: 'CREATE', criterion: newCriterion });
   return newCriterion;
 }
 
-export function updateCriterion(id: string, input: UpsertCriterionInput): ScoreCriterion {
-  const idx = criteria.findIndex((c) => c.id === id);
-  if (idx === -1) {
-    throw new Error('Không tìm thấy tiêu chí rèn luyện cần chỉnh sửa.');
-  }
+export async function updateCriterion(
+  id: string,
+  input: UpsertCriterionInput,
+  updatedBy: string = 'admin'
+): Promise<ScoreCriterion> {
+  const updated = await runAtomicTrainingMutation(['criteria'], updatedBy, () => {
+    const idx = criteria.findIndex((c) => c.id === id);
+    if (idx === -1) {
+      throw new Error('Không tìm thấy tiêu chí rèn luyện cần chỉnh sửa.');
+    }
+    const validated = normalizeAndValidateCriterionInput(input, id);
+    const next: ScoreCriterion = {
+      id,
+      ...validated,
+      effectiveFrom: input.effectiveFrom || criteria[idx].effectiveFrom,
+      levels: validated.levels?.map((lv, lIdx) => ({
+        ...lv,
+        id: lv.id || `LV-${id}-${lIdx + 1}`,
+        criterionId: id,
+      })),
+    };
+    criteria[idx] = next;
+    return next;
+  });
 
-  const validated = normalizeAndValidateCriterionInput(input, id);
-  const updated: ScoreCriterion = {
-    id,
-    ...validated,
-    effectiveFrom: input.effectiveFrom || criteria[idx].effectiveFrom,
-    levels: validated.levels?.map((lv, lIdx) => ({
-      ...lv,
-      id: lv.id || `LV-${id}-${lIdx + 1}`,
-      criterionId: id,
-    })),
-  };
-
-  criteria[idx] = updated;
-  saveToDisk();
   trainingEventBus.emit('score.criteria.updated', { action: 'UPDATE', criterion: updated });
   return updated;
 }
 
-export function deleteCriterion(id: string): { deleted: ScoreCriterion } {
-  const idx = criteria.findIndex((c) => c.id === id);
-  if (idx === -1) {
-    throw new Error('Không tìm thấy tiêu chí rèn luyện cần xóa.');
-  }
+export async function deleteCriterion(
+  id: string,
+  updatedBy: string = 'admin'
+): Promise<{ deleted: ScoreCriterion }> {
+  const deleted = await runAtomicTrainingMutation(['criteria'], updatedBy, () => {
+    const idx = criteria.findIndex((c) => c.id === id);
+    if (idx === -1) {
+      throw new Error('Không tìm thấy tiêu chí rèn luyện cần xóa.');
+    }
+    const isUsedInTransactions = scoreTransactions.some((tx) => tx.criterionId === id);
+    if (isUsedInTransactions) {
+      throw new Error(
+        'Tiêu chí này đã phát sinh giao dịch điểm của sinh viên nên không thể xóa. Vui lòng chỉnh sửa và tắt trạng thái "Đang áp dụng".'
+      );
+    }
+    const [removed] = criteria.splice(idx, 1);
+    return removed;
+  });
 
-  const isUsedInTransactions = scoreTransactions.some((tx) => tx.criterionId === id);
-  if (isUsedInTransactions) {
-    throw new Error(
-      'Tiêu chí này đã phát sinh giao dịch điểm của sinh viên nên không thể xóa. Vui lòng chỉnh sửa và tắt trạng thái "Đang áp dụng".'
-    );
-  }
-
-  const [deleted] = criteria.splice(idx, 1);
-  saveToDisk();
   trainingEventBus.emit('score.criteria.updated', { action: 'DELETE', criterionId: id });
   return { deleted };
 }
@@ -951,7 +1354,7 @@ export function getTransactions(params?: {
   return list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
 }
 
-export function createTransaction(data: {
+export async function createTransaction(data: {
   studentCode: string;
   studentName?: string;
   classId: string;
@@ -970,96 +1373,104 @@ export function createTransaction(data: {
   createdBy: string;
   createdByName?: string;
   autoSubmit?: boolean;
-}): ScoreTransaction {
-  const criterion = criteria.find((c) => c.id === data.criterionId);
-  if (!criterion || !criterion.isActive) {
-    throw new Error('Tiêu chí rèn luyện không tồn tại hoặc đã bị ngừng sử dụng');
-  }
+}): Promise<ScoreTransaction> {
+  const newTx = await runAtomicTrainingMutation(
+    ['scoreTransactions', 'transactionRevisions'],
+    data.createdBy || 'admin',
+    () => {
+      const criterion = criteria.find((c) => c.id === data.criterionId);
+      if (!criterion || !criterion.isActive) {
+        throw new Error('Tiêu chí rèn luyện không tồn tại hoặc đã bị ngừng sử dụng');
+      }
 
-  // Kiểm tra tháng có đang bị khóa không
-  const tMonth = trainingMonths.find((m) => m.month === data.month && m.year === data.year);
-  if (tMonth && tMonth.status === 'LOCKED') {
-    throw new Error(`Tháng ${data.month}/${data.year} đã được Khóa sổ (LOCKED). Không thể tạo giao dịch mới!`);
-  }
+      const tMonth = trainingMonths.find((m) => m.month === data.month && m.year === data.year);
+      if (tMonth && tMonth.status === 'LOCKED') {
+        throw new Error(`Tháng ${data.month}/${data.year} đã được Khóa sổ (LOCKED). Không thể tạo giao dịch mới!`);
+      }
 
-  const occurrences = data.occurrences && data.occurrences > 0 ? Number(data.occurrences) : 1;
-  let pointsPerOccurrence = criterion.defaultPoints;
+      const occurrences = data.occurrences && data.occurrences > 0 ? Number(data.occurrences) : 1;
+      let pointsPerOccurrence = criterion.defaultPoints;
 
-  // Xử lý theo kiểu tính toán
-  if (criterion.calculationType === 'SELECT_LEVEL' && data.selectedLevelId && criterion.levels) {
-    const level = criterion.levels.find((l) => l.id === data.selectedLevelId);
-    if (level) {
-      pointsPerOccurrence = criterion.direction === 'SUBTRACT' ? -Math.abs(level.points) : Math.abs(level.points);
+      if (criterion.calculationType === 'SELECT_LEVEL' && data.selectedLevelId && criterion.levels) {
+        const level = criterion.levels.find((l) => l.id === data.selectedLevelId);
+        if (level) {
+          pointsPerOccurrence = criterion.direction === 'SUBTRACT' ? -Math.abs(level.points) : Math.abs(level.points);
+        }
+      } else if (criterion.calculationType === 'MANUAL_RANGE' && data.pointsPerOccurrence !== undefined) {
+        const rawVal = Number(data.pointsPerOccurrence);
+        const minVal = criterion.minPoints !== undefined ? criterion.minPoints : -100;
+        const maxVal = criterion.maxPoints !== undefined ? criterion.maxPoints : 100;
+        const clamped = Math.min(maxVal, Math.max(minVal, rawVal));
+        pointsPerOccurrence = criterion.direction === 'SUBTRACT' ? -Math.abs(clamped) : Math.abs(clamped);
+      } else {
+        pointsPerOccurrence = criterion.direction === 'SUBTRACT' ? -Math.abs(pointsPerOccurrence) : Math.abs(pointsPerOccurrence);
+      }
+
+      const totalPointsDelta = occurrences * pointsPerOccurrence;
+      const now = new Date().toISOString();
+
+      const initialStatus: TransactionStatus = criterion.requireApproval
+        ? data.autoSubmit
+          ? 'SUBMITTED'
+          : 'DRAFT'
+        : 'APPROVED';
+
+      const created: ScoreTransaction = {
+        id: `TX-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        studentCode: data.studentCode.trim(),
+        studentName: data.studentName || data.studentCode,
+        classId: data.classId,
+        monthId: `M-${data.year}-${String(data.month).padStart(2, '0')}`,
+        month: data.month,
+        year: data.year,
+        semester: data.semester || (data.month >= 8 ? 'HK1' : 'HK2'),
+        academicYear: data.academicYear || (data.month >= 8 ? `${data.year}-${data.year + 1}` : `${data.year - 1}-${data.year}`),
+        categoryId: criterion.categoryId,
+        categoryCode: criterion.categoryCode,
+        categoryName: criterion.categoryName,
+        criterionId: criterion.id,
+        criterionCode: criterion.code,
+        criterionName: criterion.name,
+        occurredAt: data.occurredAt || now.replace('T', ' ').substring(0, 16),
+        occurrences,
+        pointsPerOccurrence,
+        totalPointsDelta,
+        note: data.note,
+        evidenceUrl: data.evidenceUrl,
+        evidenceFileName: data.evidenceFileName,
+        createdBy: data.createdBy,
+        createdByName: data.createdByName || data.createdBy,
+        status: initialStatus,
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      scoreTransactions.push(created);
+
+      transactionRevisions.push({
+        id: `REV-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        transactionId: created.id,
+        revisedBy: data.createdBy,
+        action: 'CREATE',
+        newData: created,
+        timestamp: now,
+      });
+
+      return created;
     }
-  } else if (criterion.calculationType === 'MANUAL_RANGE' && data.pointsPerOccurrence !== undefined) {
-    const rawVal = Number(data.pointsPerOccurrence);
-    const minVal = criterion.minPoints !== undefined ? criterion.minPoints : -100;
-    const maxVal = criterion.maxPoints !== undefined ? criterion.maxPoints : 100;
-    const clamped = Math.min(maxVal, Math.max(minVal, rawVal));
-    pointsPerOccurrence = criterion.direction === 'SUBTRACT' ? -Math.abs(clamped) : Math.abs(clamped);
-  } else {
-    // Đảm bảo dấu chính xác theo direction
-    pointsPerOccurrence = criterion.direction === 'SUBTRACT' ? -Math.abs(pointsPerOccurrence) : Math.abs(pointsPerOccurrence);
-  }
+  );
 
-  const totalPointsDelta = occurrences * pointsPerOccurrence;
-  const now = new Date().toISOString();
-
-  // Kiểm tra yêu cầu duyệt
-  const initialStatus: TransactionStatus = criterion.requireApproval
-    ? data.autoSubmit
-      ? 'SUBMITTED'
-      : 'DRAFT'
-    : 'APPROVED';
-
-  const newTx: ScoreTransaction = {
-    id: `TX-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-    studentCode: data.studentCode.trim(),
-    studentName: data.studentName || data.studentCode,
-    classId: data.classId,
-    monthId: `M-${data.year}-${String(data.month).padStart(2, '0')}`,
-    month: data.month,
-    year: data.year,
-    semester: data.semester || (data.month >= 8 ? 'HK1' : 'HK2'),
-    academicYear: data.academicYear || (data.month >= 8 ? `${data.year}-${data.year + 1}` : `${data.year - 1}-${data.year}`),
-    categoryId: criterion.categoryId,
-    categoryCode: criterion.categoryCode,
-    categoryName: criterion.categoryName,
-    criterionId: criterion.id,
-    criterionCode: criterion.code,
-    criterionName: criterion.name,
-    occurredAt: data.occurredAt || now.replace('T', ' ').substring(0, 16),
-    occurrences,
-    pointsPerOccurrence,
-    totalPointsDelta,
-    note: data.note,
-    evidenceUrl: data.evidenceUrl,
-    evidenceFileName: data.evidenceFileName,
-    createdBy: data.createdBy,
-    createdByName: data.createdByName || data.createdBy,
-    status: initialStatus,
-    version: 1,
-    createdAt: now,
-    updatedAt: now,
-  };
-
-  scoreTransactions.push(newTx);
-
-  // Ghi lịch sử sửa đổi (Revision)
-  transactionRevisions.push({
-    id: `REV-${Date.now()}`,
-    transactionId: newTx.id,
-    revisedBy: data.createdBy,
-    action: 'CREATE',
-    newData: newTx,
-    timestamp: now,
-  });
-
-  saveToDisk();
-
-  // Nếu giao dịch được tự động duyệt, tính lại điểm ngay
-  if (initialStatus === 'APPROVED') {
-    calculateStudentMonthlyScore(newTx.studentCode, newTx.month, newTx.year, newTx.studentName, newTx.classId);
+  // Nếu giao dịch được tự động duyệt, tính lại điểm và đồng bộ PostgreSQL ren_luyen ngay
+  if (newTx.status === 'APPROVED') {
+    await calculateStudentMonthlyScore(
+      newTx.studentCode,
+      newTx.month,
+      newTx.year,
+      newTx.studentName,
+      newTx.classId,
+      data.createdBy || 'admin'
+    );
   }
 
   trainingEventBus.emit('score.transaction.created', newTx);
@@ -1067,165 +1478,204 @@ export function createTransaction(data: {
   return newTx;
 }
 
-export function approveTransaction(transactionId: string, approvedBy: string, approvedByName?: string): ScoreTransaction {
-  const tx = scoreTransactions.find((t) => t.id === transactionId);
-  if (!tx) throw new Error('Không tìm thấy giao dịch');
-  if (tx.status === 'APPROVED') throw new Error('Giao dịch đã được duyệt trước đó');
-  if (tx.status === 'CANCELLED') throw new Error('Không thể duyệt giao dịch đã bị hủy');
+export async function approveTransaction(
+  transactionId: string,
+  approvedBy: string,
+  approvedByName?: string
+): Promise<ScoreTransaction> {
+  const tx = await runAtomicTrainingMutation(
+    ['scoreTransactions', 'transactionRevisions'],
+    approvedBy || 'admin',
+    () => {
+      const found = scoreTransactions.find((t) => t.id === transactionId);
+      if (!found) throw new Error('Không tìm thấy giao dịch');
+      if (found.status === 'APPROVED') throw new Error('Giao dịch đã được duyệt trước đó');
+      if (found.status === 'CANCELLED') throw new Error('Không thể duyệt giao dịch đã bị hủy');
 
-  const now = new Date().toISOString();
-  tx.status = 'APPROVED';
-  tx.approvedBy = approvedBy;
-  tx.approvedByName = approvedByName || approvedBy;
-  tx.approvedAt = now;
-  tx.updatedAt = now;
-  tx.version += 1;
+      const now = new Date().toISOString();
+      found.status = 'APPROVED';
+      found.approvedBy = approvedBy;
+      found.approvedByName = approvedByName || approvedBy;
+      found.approvedAt = now;
+      found.updatedAt = now;
+      found.version += 1;
 
-  transactionRevisions.push({
-    id: `REV-${Date.now()}`,
-    transactionId: tx.id,
-    revisedBy: approvedBy,
-    action: 'APPROVE',
-    newData: tx,
-    timestamp: now,
-  });
+      transactionRevisions.push({
+        id: `REV-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        transactionId: found.id,
+        revisedBy: approvedBy,
+        action: 'APPROVE',
+        newData: found,
+        timestamp: now,
+      });
 
-  saveToDisk();
+      return found;
+    }
+  );
 
-  // TÍNH LẠI ĐIỂM NGAY LẬP TỨC
-  calculateStudentMonthlyScore(tx.studentCode, tx.month, tx.year, tx.studentName, tx.classId);
+  await calculateStudentMonthlyScore(tx.studentCode, tx.month, tx.year, tx.studentName, tx.classId, approvedBy);
 
   trainingEventBus.emit('score.transaction.approved', tx);
 
   return tx;
 }
 
-export function rejectTransaction(transactionId: string, rejectedBy: string, reason: string): ScoreTransaction {
-  const tx = scoreTransactions.find((t) => t.id === transactionId);
-  if (!tx) throw new Error('Không tìm thấy giao dịch');
+export async function rejectTransaction(
+  transactionId: string,
+  rejectedBy: string,
+  reason: string
+): Promise<ScoreTransaction> {
+  const { tx, wasApproved } = await runAtomicTrainingMutation(
+    ['scoreTransactions', 'transactionRevisions'],
+    rejectedBy || 'admin',
+    () => {
+      const found = scoreTransactions.find((t) => t.id === transactionId);
+      if (!found) throw new Error('Không tìm thấy giao dịch');
 
-  const now = new Date().toISOString();
-  tx.status = 'REJECTED';
-  tx.rejectionReason = reason;
-  tx.updatedAt = now;
-  tx.version += 1;
+      const previouslyApproved = found.status === 'APPROVED';
+      const now = new Date().toISOString();
+      found.status = 'REJECTED';
+      found.rejectionReason = reason;
+      found.updatedAt = now;
+      found.version += 1;
 
-  transactionRevisions.push({
-    id: `REV-${Date.now()}`,
-    transactionId: tx.id,
-    revisedBy: rejectedBy,
-    action: 'REJECT',
-    reason,
-    timestamp: now,
-  });
+      transactionRevisions.push({
+        id: `REV-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        transactionId: found.id,
+        revisedBy: rejectedBy,
+        action: 'REJECT',
+        reason,
+        timestamp: now,
+      });
 
-  saveToDisk();
+      return { tx: found, wasApproved: previouslyApproved };
+    }
+  );
 
-  // Nếu trước đó giao dịch này là APPROVED thì tính lại điểm
-  calculateStudentMonthlyScore(tx.studentCode, tx.month, tx.year, tx.studentName, tx.classId);
+  // Chỉ tính lại và đồng bộ ren_luyen nếu giao dịch trước đó đã APPROVED
+  if (wasApproved) {
+    await calculateStudentMonthlyScore(tx.studentCode, tx.month, tx.year, tx.studentName, tx.classId, rejectedBy);
+  }
 
   trainingEventBus.emit('score.transaction.rejected', tx);
 
   return tx;
 }
 
-export function cancelTransaction(transactionId: string, cancelledBy: string, reason: string, createReversal: boolean = false): { transaction: ScoreTransaction; reversal?: ScoreTransaction } {
-  const tx = scoreTransactions.find((t) => t.id === transactionId);
-  if (!tx) throw new Error('Không tìm thấy giao dịch');
+export async function cancelTransaction(
+  transactionId: string,
+  cancelledBy: string,
+  reason: string,
+  createReversal: boolean = false
+): Promise<{ transaction: ScoreTransaction; reversal?: ScoreTransaction }> {
+  const { tx, reversalTx, wasApproved } = await runAtomicTrainingMutation(
+    ['scoreTransactions', 'transactionRevisions'],
+    cancelledBy || 'admin',
+    () => {
+      const found = scoreTransactions.find((t) => t.id === transactionId);
+      if (!found) throw new Error('Không tìm thấy giao dịch');
 
-  const wasApproved = tx.status === 'APPROVED';
-  const now = new Date().toISOString();
+      const previouslyApproved = found.status === 'APPROVED';
+      const now = new Date().toISOString();
 
-  tx.status = 'CANCELLED';
-  tx.cancellationReason = reason;
-  tx.updatedAt = now;
-  tx.version += 1;
+      found.status = 'CANCELLED';
+      found.cancellationReason = reason;
+      found.updatedAt = now;
+      found.version += 1;
 
-  transactionRevisions.push({
-    id: `REV-${Date.now()}`,
-    transactionId: tx.id,
-    revisedBy: cancelledBy,
-    action: 'CANCEL',
-    reason,
-    timestamp: now,
-  });
+      transactionRevisions.push({
+        id: `REV-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        transactionId: found.id,
+        revisedBy: cancelledBy,
+        action: 'CANCEL',
+        reason,
+        timestamp: now,
+      });
 
-  let reversalTx: ScoreTransaction | undefined;
+      let reversal: ScoreTransaction | undefined;
+      if (createReversal && previouslyApproved) {
+        reversal = {
+          id: `TX-REV-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          studentCode: found.studentCode,
+          studentName: found.studentName,
+          classId: found.classId,
+          monthId: found.monthId,
+          month: found.month,
+          year: found.year,
+          semester: found.semester,
+          academicYear: found.academicYear,
+          categoryId: found.categoryId,
+          categoryCode: found.categoryCode,
+          categoryName: found.categoryName,
+          criterionId: found.criterionId,
+          criterionCode: found.criterionCode,
+          criterionName: `[Giao dịch đảo] ${found.criterionName}`,
+          occurredAt: now.replace('T', ' ').substring(0, 16),
+          occurrences: found.occurrences,
+          pointsPerOccurrence: -found.pointsPerOccurrence,
+          totalPointsDelta: -found.totalPointsDelta,
+          note: `Đảo giao dịch #${found.id}: ${reason}`,
+          createdBy: cancelledBy,
+          approvedBy: cancelledBy,
+          approvedAt: now,
+          status: 'APPROVED',
+          isReversal: true,
+          reversesTransactionId: found.id,
+          version: 1,
+          createdAt: now,
+          updatedAt: now,
+        };
+        scoreTransactions.push(reversal);
+      }
 
-  // Nếu yêu cầu tạo giao dịch đảo (Reversal transaction)
-  if (createReversal && wasApproved) {
-    reversalTx = {
-      id: `TX-REV-${Date.now()}`,
-      studentCode: tx.studentCode,
-      studentName: tx.studentName,
-      classId: tx.classId,
-      monthId: tx.monthId,
-      month: tx.month,
-      year: tx.year,
-      semester: tx.semester,
-      academicYear: tx.academicYear,
-      categoryId: tx.categoryId,
-      categoryCode: tx.categoryCode,
-      categoryName: tx.categoryName,
-      criterionId: tx.criterionId,
-      criterionCode: tx.criterionCode,
-      criterionName: `[Giao dịch đảo] ${tx.criterionName}`,
-      occurredAt: now.replace('T', ' ').substring(0, 16),
-      occurrences: tx.occurrences,
-      pointsPerOccurrence: -tx.pointsPerOccurrence,
-      totalPointsDelta: -tx.totalPointsDelta,
-      note: `Đảo giao dịch #${tx.id}: ${reason}`,
-      createdBy: cancelledBy,
-      approvedBy: cancelledBy,
-      approvedAt: now,
-      status: 'APPROVED',
-      isReversal: true,
-      reversesTransactionId: tx.id,
-      version: 1,
-      createdAt: now,
-      updatedAt: now,
-    };
-    scoreTransactions.push(reversalTx);
+      return { tx: found, reversalTx: reversal, wasApproved: previouslyApproved };
+    }
+  );
+
+  if (wasApproved) {
+    await calculateStudentMonthlyScore(tx.studentCode, tx.month, tx.year, tx.studentName, tx.classId, cancelledBy);
   }
-
-  saveToDisk();
-
-  // Tính lại điểm ngay
-  calculateStudentMonthlyScore(tx.studentCode, tx.month, tx.year, tx.studentName, tx.classId);
 
   trainingEventBus.emit('score.transaction.cancelled', { original: tx, reversal: reversalTx });
 
   return { transaction: tx, reversal: reversalTx };
 }
 
-export function updateMonthStatus(month: number, year: number, status: MonthStatus, user: string, reopenReason?: string): TrainingMonth {
-  let mObj = trainingMonths.find((m) => m.month === month && m.year === year);
-  const now = new Date().toISOString();
+export async function updateMonthStatus(
+  month: number,
+  year: number,
+  status: MonthStatus,
+  user: string,
+  reopenReason?: string
+): Promise<TrainingMonth> {
+  const mObj = await runAtomicTrainingMutation(['trainingMonths'], user || 'admin', () => {
+    let found = trainingMonths.find((m) => m.month === month && m.year === year);
+    const now = new Date().toISOString();
 
-  if (!mObj) {
-    mObj = {
-      id: `M-${year}-${String(month).padStart(2, '0')}`,
-      month,
-      year,
-      semester: month >= 8 ? 'HK1' : 'HK2',
-      academicYear: month >= 8 ? `${year}-${year + 1}` : `${year - 1}-${year}`,
-      status,
-      isApplied: true,
-    };
-    trainingMonths.push(mObj);
-  }
+    if (!found) {
+      found = {
+        id: `M-${year}-${String(month).padStart(2, '0')}`,
+        month,
+        year,
+        semester: month >= 8 ? 'HK1' : 'HK2',
+        academicYear: month >= 8 ? `${year}-${year + 1}` : `${year - 1}-${year}`,
+        status,
+        isApplied: true,
+      };
+      trainingMonths.push(found);
+    }
 
-  mObj.status = status;
-  if (status === 'PUBLISHED') mObj.publishedAt = now;
-  if (status === 'LOCKED') {
-    mObj.lockedAt = now;
-    mObj.lockedBy = user;
-  }
-  if (reopenReason) {
-    mObj.reopenReason = reopenReason;
-  }
-
-  saveToDisk();
+    found.status = status;
+    if (status === 'PUBLISHED') found.publishedAt = now;
+    if (status === 'LOCKED') {
+      found.lockedAt = now;
+      found.lockedBy = user;
+    }
+    if (reopenReason) {
+      found.reopenReason = reopenReason;
+    }
+    return found;
+  });
 
   trainingEventBus.emit(status === 'LOCKED' ? 'score.month.locked' : 'score.month.published', mObj);
 
@@ -1244,57 +1694,71 @@ export function getAppeals(params?: { studentCode?: string; status?: string }): 
   return list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-export function createAppeal(data: Partial<ScoreAppeal>): ScoreAppeal {
-  const now = new Date().toISOString();
-  const appeal: ScoreAppeal = {
-    id: `APP-${Date.now()}`,
-    studentCode: data.studentCode!,
-    studentName: data.studentName || data.studentCode,
-    transactionId: data.transactionId,
-    monthId: data.monthId || `M-${data.year || 2026}-${String(data.month || 11).padStart(2, '0')}`,
-    month: data.month || 11,
-    year: data.year || 2026,
-    title: data.title || 'Khiếu nại điểm rèn luyện',
-    reason: data.reason || '',
-    evidenceUrl: data.evidenceUrl,
-    status: 'PENDING',
-    createdAt: now,
-    updatedAt: now,
-  };
-  appeals.push(appeal);
-  saveToDisk();
+export async function createAppeal(data: Partial<ScoreAppeal>): Promise<ScoreAppeal> {
+  const appeal = await runAtomicTrainingMutation(['appeals'], data.studentCode || 'student', () => {
+    const now = new Date().toISOString();
+    const created: ScoreAppeal = {
+      id: `APP-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      studentCode: data.studentCode!,
+      studentName: data.studentName || data.studentCode,
+      transactionId: data.transactionId,
+      monthId: data.monthId || `M-${data.year || 2026}-${String(data.month || 11).padStart(2, '0')}`,
+      month: data.month || 11,
+      year: data.year || 2026,
+      title: data.title || 'Khiếu nại điểm rèn luyện',
+      reason: data.reason || '',
+      evidenceUrl: data.evidenceUrl,
+      status: 'PENDING',
+      createdAt: now,
+      updatedAt: now,
+    };
+    appeals.push(created);
+    return created;
+  });
 
   trainingEventBus.emit('score.appeal.updated', appeal);
 
   return appeal;
 }
 
-export function resolveAppeal(appealId: string, status: 'ACCEPTED' | 'REJECTED', replyNote: string, reviewedBy: string): ScoreAppeal {
-  const app = appeals.find((a) => a.id === appealId);
-  if (!app) throw new Error('Không tìm thấy khiếu nại');
+export async function resolveAppeal(
+  appealId: string,
+  status: 'ACCEPTED' | 'REJECTED',
+  replyNote: string,
+  reviewedBy: string
+): Promise<ScoreAppeal> {
+  const app = await runAtomicTrainingMutation(['appeals'], reviewedBy || 'admin', () => {
+    const found = appeals.find((a) => a.id === appealId);
+    if (!found) throw new Error('Không tìm thấy khiếu nại');
 
-  const now = new Date().toISOString();
-  app.status = status;
-  app.replyNote = replyNote;
-  app.reviewedBy = reviewedBy;
-  app.reviewedAt = now;
-  app.updatedAt = now;
-
-  saveToDisk();
+    const now = new Date().toISOString();
+    found.status = status;
+    found.replyNote = replyNote;
+    found.reviewedBy = reviewedBy;
+    found.reviewedAt = now;
+    found.updatedAt = now;
+    return found;
+  });
 
   trainingEventBus.emit('score.appeal.updated', app);
 
   return app;
 }
 
-export function syncStudentInTrainingStore(
+export async function syncStudentInTrainingStore(
   maSV: string,
   patch: { hoTen?: string; lop?: string }
-): { updatedCount: number } {
+): Promise<{ updatedCount: number }> {
   const clean = maSV.trim().toLowerCase();
   if (!clean) return { updatedCount: 0 };
+
+  await ensureTrainingEngineFresh();
+  const changedKeys: TrainingEntityKey[] = [];
+  const affectedKeys: TrainingEntityKey[] = ['officerAssignments', 'scoreTransactions', 'monthlyAccounts', 'appeals'];
+  const prevSnap = snapshotEntities(affectedKeys);
   let updatedCount = 0;
 
+  let assignmentsChanged = false;
   for (const a of officerAssignments) {
     if (a.studentCode?.trim().toLowerCase() === clean) {
       let rowChanged = false;
@@ -1306,10 +1770,15 @@ export function syncStudentInTrainingStore(
         a.classId = patch.lop;
         rowChanged = true;
       }
-      if (rowChanged) updatedCount++;
+      if (rowChanged) {
+        updatedCount++;
+        assignmentsChanged = true;
+      }
     }
   }
+  if (assignmentsChanged) changedKeys.push('officerAssignments');
 
+  let txChanged = false;
   for (const tx of scoreTransactions) {
     if (tx.studentCode?.trim().toLowerCase() === clean) {
       let rowChanged = false;
@@ -1321,10 +1790,15 @@ export function syncStudentInTrainingStore(
         tx.classId = patch.lop;
         rowChanged = true;
       }
-      if (rowChanged) updatedCount++;
+      if (rowChanged) {
+        updatedCount++;
+        txChanged = true;
+      }
     }
   }
+  if (txChanged) changedKeys.push('scoreTransactions');
 
+  let accChanged = false;
   for (const acc of monthlyAccounts) {
     if (acc.studentCode?.trim().toLowerCase() === clean) {
       let rowChanged = false;
@@ -1336,38 +1810,55 @@ export function syncStudentInTrainingStore(
         acc.classId = patch.lop;
         rowChanged = true;
       }
-      if (rowChanged) updatedCount++;
+      if (rowChanged) {
+        updatedCount++;
+        accChanged = true;
+      }
     }
   }
+  if (accChanged) changedKeys.push('monthlyAccounts');
 
+  let appealsChanged = false;
   for (const ap of appeals) {
     if (ap.studentCode?.trim().toLowerCase() === clean) {
       if (patch.hoTen !== undefined && ap.studentName !== patch.hoTen) {
         ap.studentName = patch.hoTen;
         updatedCount++;
+        appealsChanged = true;
       }
     }
   }
+  if (appealsChanged) changedKeys.push('appeals');
 
-  if (updatedCount > 0) {
-    saveToDisk();
-    trainingEventBus.emit('score.student.synced', { maSV: maSV.trim(), patch, updatedCount });
+  if (updatedCount > 0 && changedKeys.length > 0) {
+    try {
+      await persistTrainingEntities(changedKeys, 'system_sync');
+      trainingEventBus.emit('score.student.synced', { maSV: maSV.trim(), patch, updatedCount });
+    } catch (err) {
+      restoreEntities(prevSnap);
+      dbModule.assertNoJsonFallbackInProduction('trainingEngine:syncStudent', err);
+      throw err;
+    }
   }
   return { updatedCount };
 }
 
-export function syncStaffNameInTrainingStore(
+export async function syncStaffNameInTrainingStore(
   oldName: string,
   newName: string
-): { updatedCount: number } {
+): Promise<{ updatedCount: number }> {
   const cleanOld = oldName.trim().toLowerCase();
   const cleanNew = newName.trim();
   if (!cleanOld || !cleanNew || cleanOld === cleanNew.toLowerCase()) {
     return { updatedCount: 0 };
   }
 
+  await ensureTrainingEngineFresh();
+  const prevSnap = snapshotEntities(['scoreTransactions', 'appeals']);
+  const changedKeys: TrainingEntityKey[] = [];
   let updatedCount = 0;
 
+  let txChanged = false;
   for (const tx of scoreTransactions) {
     let rowChanged = false;
     if (tx.createdByName?.trim().toLowerCase() === cleanOld && tx.createdByName !== cleanNew) {
@@ -1378,30 +1869,44 @@ export function syncStaffNameInTrainingStore(
       tx.approvedByName = cleanNew;
       rowChanged = true;
     }
-    if (rowChanged) updatedCount++;
+    if (rowChanged) {
+      updatedCount++;
+      txChanged = true;
+    }
   }
+  if (txChanged) changedKeys.push('scoreTransactions');
 
+  let appealsChanged = false;
   for (const ap of appeals) {
     if (ap.reviewedBy?.trim().toLowerCase() === cleanOld && ap.reviewedBy !== cleanNew) {
       ap.reviewedBy = cleanNew;
       updatedCount++;
+      appealsChanged = true;
     }
   }
+  if (appealsChanged) changedKeys.push('appeals');
 
-  if (updatedCount > 0) {
-    saveToDisk();
-    trainingEventBus.emit('score.student.synced', {
-      staffRename: { oldName: oldName.trim(), newName: cleanNew },
-      updatedCount,
-    });
+  if (updatedCount > 0 && changedKeys.length > 0) {
+    try {
+      await persistTrainingEntities(changedKeys, 'system_sync');
+      trainingEventBus.emit('score.student.synced', {
+        staffRename: { oldName: oldName.trim(), newName: cleanNew },
+        updatedCount,
+      });
+    } catch (err) {
+      restoreEntities(prevSnap);
+      dbModule.assertNoJsonFallbackInProduction('trainingEngine:syncStaffName', err);
+      throw err;
+    }
   }
 
   return { updatedCount };
 }
 
-export function reconcileTrainingStoreWithStudents(
+export async function reconcileTrainingStoreWithStudents(
   students: Array<{ maSV: string; hoTen: string; lop: string }>
-): { updatedCount: number } {
+): Promise<{ updatedCount: number }> {
+  await ensureTrainingEngineFresh();
   const map = new Map<string, { hoTen: string; lop: string }>();
   for (const s of students) {
     if (s.maSV) {
@@ -1409,8 +1914,11 @@ export function reconcileTrainingStoreWithStudents(
     }
   }
 
+  const prevSnap = snapshotEntities(['officerAssignments', 'scoreTransactions', 'monthlyAccounts', 'appeals']);
+  const changedKeys: TrainingEntityKey[] = [];
   let updatedCount = 0;
 
+  let assignChanged = false;
   for (const a of officerAssignments) {
     const canon = map.get(a.studentCode?.trim().toLowerCase() || '');
     if (!canon) continue;
@@ -1423,9 +1931,14 @@ export function reconcileTrainingStoreWithStudents(
       a.classId = canon.lop;
       changed = true;
     }
-    if (changed) updatedCount++;
+    if (changed) {
+      updatedCount++;
+      assignChanged = true;
+    }
   }
+  if (assignChanged) changedKeys.push('officerAssignments');
 
+  let txChanged = false;
   for (const tx of scoreTransactions) {
     const canon = map.get(tx.studentCode?.trim().toLowerCase() || '');
     if (!canon) continue;
@@ -1438,9 +1951,14 @@ export function reconcileTrainingStoreWithStudents(
       tx.classId = canon.lop;
       changed = true;
     }
-    if (changed) updatedCount++;
+    if (changed) {
+      updatedCount++;
+      txChanged = true;
+    }
   }
+  if (txChanged) changedKeys.push('scoreTransactions');
 
+  let accChanged = false;
   for (const acc of monthlyAccounts) {
     const canon = map.get(acc.studentCode?.trim().toLowerCase() || '');
     if (!canon) continue;
@@ -1453,27 +1971,44 @@ export function reconcileTrainingStoreWithStudents(
       acc.classId = canon.lop;
       changed = true;
     }
-    if (changed) updatedCount++;
+    if (changed) {
+      updatedCount++;
+      accChanged = true;
+    }
   }
+  if (accChanged) changedKeys.push('monthlyAccounts');
 
+  let appealsChanged = false;
   for (const ap of appeals) {
     const canon = map.get(ap.studentCode?.trim().toLowerCase() || '');
     if (!canon) continue;
     if (canon.hoTen && ap.studentName !== canon.hoTen) {
       ap.studentName = canon.hoTen;
       updatedCount++;
+      appealsChanged = true;
     }
   }
+  if (appealsChanged) changedKeys.push('appeals');
 
-  if (updatedCount > 0) {
-    saveToDisk();
+  if (updatedCount > 0 && changedKeys.length > 0) {
+    try {
+      await persistTrainingEntities(changedKeys, 'system_reconcile');
+    } catch (err) {
+      restoreEntities(prevSnap);
+      dbModule.assertNoJsonFallbackInProduction('trainingEngine:reconcileStudents', err);
+      throw err;
+    }
   }
   return { updatedCount };
 }
 
-export function cleanupStudentInTrainingStore(maSV: string): void {
+export async function cleanupStudentInTrainingStore(maSV: string): Promise<void> {
   const clean = maSV.trim().toLowerCase();
   if (!clean) return;
+  await ensureTrainingEngineFresh();
+  const keys: TrainingEntityKey[] = ['officerAssignments', 'scoreTransactions', 'monthlyAccounts', 'appeals'];
+  const prevSnap = snapshotEntities(keys);
+
   const prevLen =
     officerAssignments.length +
     scoreTransactions.length +
@@ -1492,18 +2027,37 @@ export function cleanupStudentInTrainingStore(maSV: string): void {
     appeals.length;
 
   if (nextLen !== prevLen) {
-    saveToDisk();
+    try {
+      await persistTrainingEntities(keys, 'system_cleanup');
+    } catch (err) {
+      restoreEntities(prevSnap);
+      dbModule.assertNoJsonFallbackInProduction('trainingEngine:cleanupStudent', err);
+      throw err;
+    }
   }
 }
 
-export function clearOperationalTrainingStudentData(): void {
-  officerAssignments = [];
-  scoreTransactions = [];
-  transactionRevisions = [];
-  monthlyAccounts = [];
-  appeals = [];
-  semesterSummaries = [];
-  yearSummaries = [];
-  saveToDisk();
+export async function clearOperationalTrainingStudentData(updatedBy: string = 'admin'): Promise<void> {
+  await runAtomicTrainingMutation(
+    [
+      'officerAssignments',
+      'scoreTransactions',
+      'transactionRevisions',
+      'monthlyAccounts',
+      'appeals',
+      'semesterSummaries',
+      'yearSummaries',
+    ],
+    updatedBy,
+    () => {
+      officerAssignments = [];
+      scoreTransactions = [];
+      transactionRevisions = [];
+      monthlyAccounts = [];
+      appeals = [];
+      semesterSummaries = [];
+      yearSummaries = [];
+    }
+  );
 }
 
