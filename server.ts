@@ -93,8 +93,10 @@ import {
   getDatabaseTransportSecurityInfo,
   getPoolMetrics,
   isProductionStrictDbMode,
+  isRawPostgresError,
   isServiceUnavailableError,
   pool as pgPool,
+  SERVICE_UNAVAILABLE_RESPONSE,
   ServiceUnavailableError,
 } from './src/db/index';
 import { studentProfileRouter } from './src/routes/studentProfileRoutes';
@@ -122,15 +124,14 @@ function getReqIp(req: Request): string {
 
 function sendServerError(res: Response, error: any, fallbackMessage?: string) {
   if (isServiceUnavailableError(error)) {
-    return res.status(503).json({
-      success: false,
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Cơ sở dữ liệu hiện không khả dụng. Vui lòng thử lại sau.',
-    });
+    return res.status(503).json(SERVICE_UNAVAILABLE_RESPONSE);
   }
+  const safeMessage = isRawPostgresError(error)
+    ? fallbackMessage || 'Lỗi nội bộ máy chủ.'
+    : error?.message || fallbackMessage || 'Lỗi nội bộ máy chủ.';
   return res.status(500).json({
     success: false,
-    message: error?.message || fallbackMessage || 'Lỗi nội bộ máy chủ.',
+    message: safeMessage,
   });
 }
 
@@ -2491,19 +2492,18 @@ async function startServer() {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
-  // Centralized error middleware (maps ServiceUnavailableError -> 503)
+  // Centralized error middleware (maps ServiceUnavailableError & PG availability errors -> 503)
   app.use((err: any, _req: Request, res: Response, _next: express.NextFunction) => {
-    if (err instanceof ServiceUnavailableError || err?.code === 'SERVICE_UNAVAILABLE') {
-      return res.status(503).json({
-        success: false,
-        code: 'SERVICE_UNAVAILABLE',
-        message: 'Cơ sở dữ liệu hiện không khả dụng. Vui lòng thử lại sau.',
-      });
+    if (isServiceUnavailableError(err)) {
+      return res.status(503).json(SERVICE_UNAVAILABLE_RESPONSE);
     }
     console.error('[Server] Unhandled error:', err?.message || err);
     return res.status(500).json({
       success: false,
-      message: process.env.NODE_ENV === 'production' ? 'Lỗi nội bộ máy chủ.' : err?.message || 'Lỗi nội bộ máy chủ.',
+      message:
+        process.env.NODE_ENV === 'production' || isRawPostgresError(err)
+          ? 'Lỗi nội bộ máy chủ.'
+          : err?.message || 'Lỗi nội bộ máy chủ.',
     });
   });
 

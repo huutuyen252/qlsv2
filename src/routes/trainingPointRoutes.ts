@@ -40,7 +40,11 @@ import {
   upsertRenLuyen,
   registerTrainingStoreSyncHooks,
 } from '../db/dbOperations';
-import { isServiceUnavailableError } from '../db/index';
+import {
+  isRawPostgresError,
+  isServiceUnavailableError,
+  SERVICE_UNAVAILABLE_RESPONSE,
+} from '../db/index';
 import {
   requirePortalAuth,
   requirePortalPermission,
@@ -60,15 +64,14 @@ registerTrainingStoreSyncHooks({
 
 const sendTrainingRouteError = (res: Response, error: any, fallbackStatus: number = 500, fallbackMessage?: string) => {
   if (isServiceUnavailableError(error)) {
-    return res.status(503).json({
-      success: false,
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Cơ sở dữ liệu hiện không khả dụng. Vui lòng thử lại sau.',
-    });
+    return res.status(503).json(SERVICE_UNAVAILABLE_RESPONSE);
   }
+  const safeMessage = isRawPostgresError(error)
+    ? fallbackMessage || 'Lỗi nội bộ máy chủ khi xử lý dữ liệu.'
+    : error?.message || fallbackMessage || 'Đã xảy ra lỗi khi xử lý yêu cầu.';
   return res.status(fallbackStatus).json({
     success: false,
-    message: error?.message || fallbackMessage || 'Đã xảy ra lỗi khi xử lý yêu cầu.',
+    message: safeMessage,
   });
 };
 

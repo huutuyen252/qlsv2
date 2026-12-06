@@ -693,71 +693,84 @@ export const apiService = {
       return { success: false, message: 'Duyệt thất bại' };
     }
   },
-  async getAttendance(params?: { maSV?: string; maMH?: string; lop?: string }): Promise<{ success: boolean; data: DiemDanh[] }> {
+  async getAttendance(params?: { maSV?: string; maMH?: string; lop?: string }): Promise<{ success: boolean; data: DiemDanh[]; code?: string; message?: string }> {
     try {
+      try {
+        localStorage.removeItem('cached_attendance_list');
+      } catch {
+        // ignore storage restrictions
+      }
       const query = new URLSearchParams(params as Record<string, string>).toString();
       const res = await authFetch(`${API_BASE}/attendance?${query}`);
-      const data = await res.json();
-      if (data.success && Array.isArray(data.data)) {
-        if (!params || Object.keys(params).length === 0) {
-          localStorage.setItem('cached_attendance_list', JSON.stringify(data.data));
-        }
+      const data = await res.json().catch(() => null);
+      if (res.status === 503 || data?.code === 'SERVICE_UNAVAILABLE') {
+        return {
+          success: false,
+          code: 'SERVICE_UNAVAILABLE',
+          message: data?.message || 'Cơ sở dữ liệu hiện không khả dụng. Vui lòng thử lại sau.',
+          data: [],
+        };
+      }
+      if (res.ok && data?.success && Array.isArray(data.data)) {
         return data;
       }
+      return {
+        success: false,
+        code: data?.code,
+        message: data?.message || 'Không thể tải danh sách điểm danh từ máy chủ.',
+        data: [],
+      };
     } catch {
-      // fallback to cached
+      return {
+        success: false,
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Không thể kết nối máy chủ điểm danh. Vui lòng thử lại sau.',
+        data: [],
+      };
     }
-    const cached = localStorage.getItem('cached_attendance_list');
-    if (cached) {
-      try {
-        let list: DiemDanh[] = JSON.parse(cached);
-        if (params?.maSV) list = list.filter((a) => a.maSV?.toLowerCase() === params.maSV?.toLowerCase());
-        if (params?.maMH) list = list.filter((a) => a.maMH?.toLowerCase() === params.maMH?.toLowerCase());
-        return { success: true, data: list };
-      } catch {}
-    }
-    return { success: false, data: [] };
   },
-  async saveAttendance(data: Partial<DiemDanh>): Promise<{ success: boolean; message: string; data?: DiemDanh; trainingPoint?: any }> {
+  async saveAttendance(data: Partial<DiemDanh>): Promise<{ success: boolean; message: string; code?: string; data?: DiemDanh; trainingPoint?: any }> {
     try {
       const res = await authFetch(`${API_BASE}/attendance`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
       });
-      const result = await res.json();
-      if (result.success && result.data) {
-        try {
-          const cached = localStorage.getItem('cached_attendance_list');
-          let list: DiemDanh[] = cached ? JSON.parse(cached) : [];
-          list = [result.data, ...list.filter((a) => a.id !== result.data.id)];
-          localStorage.setItem('cached_attendance_list', JSON.stringify(list));
-        } catch {}
+      const result = await res.json().catch(() => null);
+      if (res.status === 503 || result?.code === 'SERVICE_UNAVAILABLE') {
+        return {
+          success: false,
+          code: 'SERVICE_UNAVAILABLE',
+          message: result?.message || 'Cơ sở dữ liệu hiện không khả dụng. Vui lòng thử lại sau.',
+        };
+      }
+      if (result?.success && result?.data) {
         window.dispatchEvent(new CustomEvent('app-data-updated'));
         window.dispatchEvent(new CustomEvent('attendance-updated'));
       }
-      return result;
+      return result || { success: false, message: 'Không thể lưu thông tin điểm danh' };
     } catch {
-      return { success: false, message: 'Không thể lưu thông tin điểm danh' };
+      return { success: false, code: 'SERVICE_UNAVAILABLE', message: 'Không thể lưu thông tin điểm danh do lỗi kết nối máy chủ.' };
     }
   },
-  async deleteAttendance(id: string): Promise<{ success: boolean; message: string }> {
+  async deleteAttendance(id: string): Promise<{ success: boolean; message: string; code?: string }> {
     try {
       const res = await authFetch(`${API_BASE}/attendance/${id}`, { method: 'DELETE' });
-      const result = await res.json();
-      try {
-        const cached = localStorage.getItem('cached_attendance_list');
-        if (cached) {
-          let list: DiemDanh[] = JSON.parse(cached);
-          list = list.filter((a) => a.id !== id);
-          localStorage.setItem('cached_attendance_list', JSON.stringify(list));
-        }
-      } catch {}
-      window.dispatchEvent(new CustomEvent('app-data-updated'));
-      window.dispatchEvent(new CustomEvent('attendance-updated'));
-      return result;
+      const result = await res.json().catch(() => null);
+      if (res.status === 503 || result?.code === 'SERVICE_UNAVAILABLE') {
+        return {
+          success: false,
+          code: 'SERVICE_UNAVAILABLE',
+          message: result?.message || 'Cơ sở dữ liệu hiện không khả dụng. Vui lòng thử lại sau.',
+        };
+      }
+      if (result?.success) {
+        window.dispatchEvent(new CustomEvent('app-data-updated'));
+        window.dispatchEvent(new CustomEvent('attendance-updated'));
+      }
+      return result || { success: false, message: 'Xóa điểm danh thất bại' };
     } catch {
-      return { success: false, message: 'Xóa điểm danh thất bại' };
+      return { success: false, code: 'SERVICE_UNAVAILABLE', message: 'Xóa điểm danh thất bại do lỗi kết nối máy chủ.' };
     }
   },
   async syncAttendanceTrainingPoints(): Promise<{ success: boolean; message: string; count?: number; data?: any[] }> {
@@ -770,70 +783,84 @@ export const apiService = {
       return { success: false, message: 'Không thể kết nối đồng bộ điểm rèn luyện' };
     }
   },
-  async getExamNotices(maMH?: string): Promise<{ success: boolean; data: ThongBaoKiemTra[] }> {
+  async getExamNotices(maMH?: string): Promise<{ success: boolean; data: ThongBaoKiemTra[]; code?: string; message?: string }> {
     try {
+      try {
+        localStorage.removeItem('cached_exam_notices');
+      } catch {
+        // ignore storage restrictions
+      }
       const query = maMH ? `?maMH=${encodeURIComponent(maMH)}` : '';
       const res = await authFetch(`${API_BASE}/exam-notices${query}`);
-      const data = await res.json();
-      if (data.success && Array.isArray(data.data)) {
-        if (!maMH) {
-          localStorage.setItem('cached_exam_notices', JSON.stringify(data.data));
-        }
+      const data = await res.json().catch(() => null);
+      if (res.status === 503 || data?.code === 'SERVICE_UNAVAILABLE') {
+        return {
+          success: false,
+          code: 'SERVICE_UNAVAILABLE',
+          message: data?.message || 'Cơ sở dữ liệu hiện không khả dụng. Vui lòng thử lại sau.',
+          data: [],
+        };
+      }
+      if (res.ok && data?.success && Array.isArray(data.data)) {
         return data;
       }
+      return {
+        success: false,
+        code: data?.code,
+        message: data?.message || 'Không thể tải thông báo kiểm tra từ máy chủ.',
+        data: [],
+      };
     } catch {
-      // fallback
+      return {
+        success: false,
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Không thể kết nối máy chủ thông báo kiểm tra. Vui lòng thử lại sau.',
+        data: [],
+      };
     }
-    const cached = localStorage.getItem('cached_exam_notices');
-    if (cached) {
-      try {
-        let list: ThongBaoKiemTra[] = JSON.parse(cached);
-        if (maMH) list = list.filter((n) => n.maMH?.toLowerCase() === maMH.toLowerCase());
-        return { success: true, data: list };
-      } catch {}
-    }
-    return { success: false, data: [] };
   },
-  async saveExamNotice(notice: Partial<ThongBaoKiemTra>): Promise<{ success: boolean; message: string; data?: ThongBaoKiemTra }> {
+  async saveExamNotice(notice: Partial<ThongBaoKiemTra>): Promise<{ success: boolean; message: string; code?: string; data?: ThongBaoKiemTra }> {
     try {
       const res = await authFetch(`${API_BASE}/exam-notices`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(notice),
       });
-      const result = await res.json();
-      if (result.success && result.data) {
-        try {
-          const cached = localStorage.getItem('cached_exam_notices');
-          let list: ThongBaoKiemTra[] = cached ? JSON.parse(cached) : [];
-          list = [result.data, ...list.filter((n) => n.id !== result.data.id)];
-          localStorage.setItem('cached_exam_notices', JSON.stringify(list));
-        } catch {}
+      const result = await res.json().catch(() => null);
+      if (res.status === 503 || result?.code === 'SERVICE_UNAVAILABLE') {
+        return {
+          success: false,
+          code: 'SERVICE_UNAVAILABLE',
+          message: result?.message || 'Cơ sở dữ liệu hiện không khả dụng. Vui lòng thử lại sau.',
+        };
+      }
+      if (result?.success && result?.data) {
         window.dispatchEvent(new CustomEvent('app-data-updated'));
         window.dispatchEvent(new CustomEvent('exam-notices-updated'));
       }
-      return result;
+      return result || { success: false, message: 'Đăng thông báo kiểm tra thất bại' };
     } catch {
-      return { success: false, message: 'Đăng thông báo kiểm tra thất bại' };
+      return { success: false, code: 'SERVICE_UNAVAILABLE', message: 'Đăng thông báo kiểm tra thất bại do lỗi kết nối máy chủ.' };
     }
   },
-  async deleteExamNotice(id: string): Promise<{ success: boolean; message: string }> {
+  async deleteExamNotice(id: string): Promise<{ success: boolean; message: string; code?: string }> {
     try {
       const res = await authFetch(`${API_BASE}/exam-notices/${id}`, { method: 'DELETE' });
-      const result = await res.json();
-      try {
-        const cached = localStorage.getItem('cached_exam_notices');
-        if (cached) {
-          let list: ThongBaoKiemTra[] = JSON.parse(cached);
-          list = list.filter((n) => n.id !== id);
-          localStorage.setItem('cached_exam_notices', JSON.stringify(list));
-        }
-      } catch {}
-      window.dispatchEvent(new CustomEvent('app-data-updated'));
-      window.dispatchEvent(new CustomEvent('exam-notices-updated'));
-      return result;
+      const result = await res.json().catch(() => null);
+      if (res.status === 503 || result?.code === 'SERVICE_UNAVAILABLE') {
+        return {
+          success: false,
+          code: 'SERVICE_UNAVAILABLE',
+          message: result?.message || 'Cơ sở dữ liệu hiện không khả dụng. Vui lòng thử lại sau.',
+        };
+      }
+      if (result?.success) {
+        window.dispatchEvent(new CustomEvent('app-data-updated'));
+        window.dispatchEvent(new CustomEvent('exam-notices-updated'));
+      }
+      return result || { success: false, message: 'Xóa thông báo kiểm tra thất bại' };
     } catch {
-      return { success: false, message: 'Xóa thông báo kiểm tra thất bại' };
+      return { success: false, code: 'SERVICE_UNAVAILABLE', message: 'Xóa thông báo kiểm tra thất bại do lỗi kết nối máy chủ.' };
     }
   },
   async getSummaryReport(): Promise<{ success: boolean; summary: any }> {
@@ -917,30 +944,40 @@ export const apiService = {
       return { success: false, message: 'Xóa lớp học thất bại' };
     }
   },
-  async getHolidays(): Promise<{ success: boolean; data: NghiLe[] }> {
+  async getHolidays(): Promise<{ success: boolean; data: NghiLe[]; code?: string; message?: string }> {
     try {
+      try {
+        localStorage.removeItem('cached_holidays_list');
+      } catch {
+        // ignore storage restrictions
+      }
       const res = await authFetch(`${API_BASE}/holidays`);
-      const json = await res.json();
-      if (json.success && Array.isArray(json.data)) {
-        try {
-          localStorage.setItem('cached_holidays_list', JSON.stringify(json.data));
-        } catch {
-          // ignore
-        }
+      const json = await res.json().catch(() => null);
+      if (res.status === 503 || json?.code === 'SERVICE_UNAVAILABLE') {
+        return {
+          success: false,
+          code: 'SERVICE_UNAVAILABLE',
+          message: json?.message || 'Cơ sở dữ liệu hiện không khả dụng. Vui lòng thử lại sau.',
+          data: [],
+        };
+      }
+      if (res.ok && json?.success && Array.isArray(json.data)) {
         return json;
       }
+      return {
+        success: false,
+        code: json?.code,
+        message: json?.message || 'Không thể tải lịch nghỉ lễ từ máy chủ.',
+        data: [],
+      };
     } catch {
-      // fallback to localStorage cache
+      return {
+        success: false,
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Không thể kết nối máy chủ lịch nghỉ lễ. Vui lòng thử lại sau.',
+        data: [],
+      };
     }
-    try {
-      const cached = localStorage.getItem('cached_holidays_list');
-      if (cached) {
-        return { success: true, data: JSON.parse(cached) };
-      }
-    } catch {
-      // ignore
-    }
-    return { success: true, data: [] };
   },
   async createHoliday(data: Partial<NghiLe>): Promise<{ success: boolean; message: string; data?: NghiLe }> {
     try {
@@ -1034,15 +1071,27 @@ export const apiService = {
       return { success: false, message: 'Lỗi khi chạy migration backfill' };
     }
   },
-  async getSystemConfig(): Promise<{ success: boolean; data?: Record<string, any> }> {
+  async getSystemConfig(): Promise<{ success: boolean; data?: Record<string, any>; code?: string; message?: string }> {
     try {
       const res = await fetch(`${API_BASE}/system-config`);
-      return await res.json();
+      const json = await res.json();
+      if (!res.ok) {
+        return {
+          success: false,
+          code: json?.code || (res.status === 503 ? 'SERVICE_UNAVAILABLE' : undefined),
+          message: json?.message || 'Cơ sở dữ liệu hiện không khả dụng. Vui lòng thử lại sau.',
+        };
+      }
+      return json;
     } catch {
-      return { success: false };
+      return {
+        success: false,
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Cơ sở dữ liệu hiện không khả dụng. Vui lòng thử lại sau.',
+      };
     }
   },
-  async updateSystemConfig(config: Record<string, any>): Promise<{ success: boolean; data?: Record<string, any>; message?: string }> {
+  async updateSystemConfig(config: Record<string, any>): Promise<{ success: boolean; data?: Record<string, any>; code?: string; message?: string }> {
     try {
       const res = await authFetch(`${API_BASE}/system-config`, {
         method: 'PUT',
@@ -1051,7 +1100,11 @@ export const apiService = {
       });
       return await res.json();
     } catch {
-      return { success: false, message: 'Lỗi khi lưu cấu hình hệ thống' };
+      return {
+        success: false,
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Cơ sở dữ liệu hiện không khả dụng. Vui lòng thử lại sau.',
+      };
     }
   },
 };

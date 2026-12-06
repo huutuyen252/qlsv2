@@ -50,21 +50,24 @@ import {
   upsertStudentOrganizationsInline,
 } from '../db/profileExpansionStore';
 import { StudentFullProfileResponse, User } from '../types';
-import { isServiceUnavailableError } from '../db/index';
+import {
+  isRawPostgresError,
+  isServiceUnavailableError,
+  SERVICE_UNAVAILABLE_RESPONSE,
+} from '../db/index';
 
 export const studentProfileRouter = Router();
 
 function sendProfileRouteError(res: Response, err: any, fallbackStatus: number = 400, fallbackMessage?: string) {
   if (isServiceUnavailableError(err)) {
-    return res.status(503).json({
-      success: false,
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Cơ sở dữ liệu hiện không khả dụng. Vui lòng thử lại sau.',
-    });
+    return res.status(503).json(SERVICE_UNAVAILABLE_RESPONSE);
   }
+  const safeMessage = isRawPostgresError(err)
+    ? fallbackMessage || 'Lỗi nội bộ máy chủ khi xử lý dữ liệu.'
+    : err?.message || fallbackMessage || 'Có lỗi xảy ra.';
   return res.status(fallbackStatus).json({
     success: false,
-    message: err?.message || fallbackMessage || 'Có lỗi xảy ra.',
+    message: safeMessage,
   });
 }
 

@@ -88,14 +88,7 @@ export const AdminBackupModule: React.FC<AdminBackupModuleProps> = ({
   onRefreshAllData,
 }) => {
   const [activeTab, setActiveTab] = useState<TabType>('general');
-  const [config, setConfig] = useState<SystemConfig>(() => {
-    try {
-      const saved = localStorage.getItem('app_system_config');
-      return saved ? { ...DEFAULT_CONFIG, ...JSON.parse(saved) } : DEFAULT_CONFIG;
-    } catch {
-      return DEFAULT_CONFIG;
-    }
-  });
+  const [config, setConfig] = useState<SystemConfig>(DEFAULT_CONFIG);
 
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [isRestoring, setIsRestoring] = useState<boolean>(false);
@@ -108,17 +101,17 @@ export const AdminBackupModule: React.FC<AdminBackupModuleProps> = ({
 
   useEffect(() => {
     let active = true;
+    try {
+      localStorage.removeItem('app_system_config');
+    } catch {
+      // ignore storage errors
+    }
     apiService.getSystemConfig().then((res) => {
-      if (active && res.success && res.data) {
-        setConfig((prev) => {
-          const merged = { ...prev, ...res.data };
-          try {
-            localStorage.setItem('app_system_config', JSON.stringify(merged));
-          } catch {
-            // ignore
-          }
-          return merged;
-        });
+      if (!active) return;
+      if (res.success && res.data) {
+        setConfig({ ...DEFAULT_CONFIG, ...res.data });
+      } else if (res.message) {
+        showToast(res.message);
       }
     });
     return () => {
@@ -137,11 +130,6 @@ export const AdminBackupModule: React.FC<AdminBackupModuleProps> = ({
       }
       const persisted = res.data ? { ...DEFAULT_CONFIG, ...res.data } : config;
       setConfig(persisted);
-      try {
-        localStorage.setItem('app_system_config', JSON.stringify(persisted));
-      } catch {
-        // non-authoritative browser cache
-      }
       showToast('Đã lưu cấu hình hệ thống & thông tin liên hệ đăng nhập thành công!');
     } catch {
       showToast('Lỗi khi lưu cấu hình hệ thống!');
@@ -160,11 +148,6 @@ export const AdminBackupModule: React.FC<AdminBackupModuleProps> = ({
       }
       const persisted = res.data ? { ...DEFAULT_CONFIG, ...res.data } : DEFAULT_CONFIG;
       setConfig(persisted);
-      try {
-        localStorage.setItem('app_system_config', JSON.stringify(persisted));
-      } catch {
-        // non-authoritative browser cache
-      }
       showToast('Đã khôi phục thông số cấu hình mặc định!');
     } catch {
       showToast('Lỗi khi khôi phục cấu hình!');
@@ -260,15 +243,14 @@ export const AdminBackupModule: React.FC<AdminBackupModuleProps> = ({
 
         if (parsed.systemConfig) {
           const cfgRes = await apiService.updateSystemConfig(parsed.systemConfig);
-          const mergedCfg = cfgRes.success && cfgRes.data
+          if (!cfgRes.success) {
+            showToast(cfgRes.message || 'Không thể khôi phục cấu hình hệ thống lên cơ sở dữ liệu!');
+            return;
+          }
+          const mergedCfg = cfgRes.data
             ? { ...DEFAULT_CONFIG, ...cfgRes.data }
             : { ...DEFAULT_CONFIG, ...parsed.systemConfig };
           setConfig(mergedCfg);
-          try {
-            localStorage.setItem('app_system_config', JSON.stringify(mergedCfg));
-          } catch {
-            // non-authoritative cache
-          }
         }
 
         await onRefreshAllData();

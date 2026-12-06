@@ -1,6 +1,11 @@
 import crypto from 'crypto';
 import { Request, Response, NextFunction } from 'express';
 import { getUserById } from '../db/dbOperations';
+import {
+  isRawPostgresError,
+  isServiceUnavailableError,
+  SERVICE_UNAVAILABLE_RESPONSE,
+} from '../db/index';
 import { User, UserPermission, UserRole } from '../types';
 
 export interface PortalAuthRequest extends Request {
@@ -281,16 +286,12 @@ export const requirePortalAuth = async (
     }
     return next();
   } catch (err: any) {
-    if (err?.code === 'SERVICE_UNAVAILABLE' || err?.statusCode === 503) {
-      return res.status(503).json({
-        success: false,
-        code: 'SERVICE_UNAVAILABLE',
-        message: 'Cơ sở dữ liệu hiện không khả dụng. Vui lòng thử lại sau.',
-      });
+    if (isServiceUnavailableError(err)) {
+      return res.status(503).json(SERVICE_UNAVAILABLE_RESPONSE);
     }
     return res.status(401).json({
       success: false,
-      message: err?.message || 'Lỗi xác thực phiên đăng nhập.',
+      message: isRawPostgresError(err) ? 'Lỗi xác thực phiên đăng nhập.' : err?.message || 'Lỗi xác thực phiên đăng nhập.',
     });
   }
 };
@@ -313,16 +314,12 @@ export const requirePortalRoles = (...roles: UserRole[]) => {
       }
       return next();
     } catch (err: any) {
-      if (err?.code === 'SERVICE_UNAVAILABLE' || err?.statusCode === 503) {
-        return res.status(503).json({
-          success: false,
-          code: 'SERVICE_UNAVAILABLE',
-          message: 'Cơ sở dữ liệu hiện không khả dụng. Vui lòng thử lại sau.',
-        });
+      if (isServiceUnavailableError(err)) {
+        return res.status(503).json(SERVICE_UNAVAILABLE_RESPONSE);
       }
       return res.status(401).json({
         success: false,
-        message: err?.message || 'Lỗi xác thực phiên đăng nhập.',
+        message: isRawPostgresError(err) ? 'Lỗi xác thực phiên đăng nhập.' : err?.message || 'Lỗi xác thực phiên đăng nhập.',
       });
     }
   };
@@ -346,16 +343,12 @@ export const requirePortalPermission = (permissionKey: keyof UserPermission) => 
       }
       return next();
     } catch (err: any) {
-      if (err?.code === 'SERVICE_UNAVAILABLE' || err?.statusCode === 503) {
-        return res.status(503).json({
-          success: false,
-          code: 'SERVICE_UNAVAILABLE',
-          message: 'Cơ sở dữ liệu hiện không khả dụng. Vui lòng thử lại sau.',
-        });
+      if (isServiceUnavailableError(err)) {
+        return res.status(503).json(SERVICE_UNAVAILABLE_RESPONSE);
       }
       return res.status(401).json({
         success: false,
-        message: err?.message || 'Lỗi xác thực phiên đăng nhập.',
+        message: isRawPostgresError(err) ? 'Lỗi xác thực phiên đăng nhập.' : err?.message || 'Lỗi xác thực phiên đăng nhập.',
       });
     }
   };

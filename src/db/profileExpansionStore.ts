@@ -46,7 +46,63 @@ import { parseEthnicityBytes } from '../utils/ethnicityParser';
 import { parseReligionBytes } from '../utils/religionParser';
 import { parseStrictVietnameseDate } from '../utils/dateInput';
 
-const pool = (dbModule as any).pool;
+function getRawPool() {
+  return (dbModule as any).pool;
+}
+
+function hasProfilePool(context: string = 'profileExpansionStore'): boolean {
+  if (getRawPool()) return true;
+  dbModule.assertNoJsonFallbackInProduction(`profileExpansionStore:${context}:no_pool`);
+  return false;
+}
+
+const pool = {
+  async query(text: any, params?: any[]) {
+    const raw = getRawPool();
+    if (!raw) {
+      dbModule.assertNoJsonFallbackInProduction('profileExpansionStore:query:no_pool');
+      throw new dbModule.ServiceUnavailableError();
+    }
+    try {
+      return await raw.query(text, params);
+    } catch (err) {
+      if (dbModule.isServiceUnavailableError(err)) {
+        dbModule.assertNoJsonFallbackInProduction('profileExpansionStore:query', err);
+        throw new dbModule.ServiceUnavailableError(undefined, err);
+      }
+      throw err;
+    }
+  },
+  async connect() {
+    const raw = getRawPool();
+    if (!raw) {
+      dbModule.assertNoJsonFallbackInProduction('profileExpansionStore:connect:no_pool');
+      throw new dbModule.ServiceUnavailableError();
+    }
+    try {
+      const client = await raw.connect();
+      const origClientQuery = client.query.bind(client);
+      (client as any).query = async (...args: any[]) => {
+        try {
+          return await origClientQuery(...args);
+        } catch (err) {
+          if (dbModule.isServiceUnavailableError(err)) {
+            dbModule.assertNoJsonFallbackInProduction('profileExpansionStore:clientQuery', err);
+            throw new dbModule.ServiceUnavailableError(undefined, err);
+          }
+          throw err;
+        }
+      };
+      return client;
+    } catch (err) {
+      if (dbModule.isServiceUnavailableError(err)) {
+        dbModule.assertNoJsonFallbackInProduction('profileExpansionStore:connect', err);
+        throw new dbModule.ServiceUnavailableError(undefined, err);
+      }
+      throw err;
+    }
+  },
+};
 const EXPANSION_STORE_PATH = path.join(process.cwd(), '.profile_expansion_storage.json');
 const STANDARD_DVHC_CSV_PATH = path.join(
   process.cwd(),
@@ -174,7 +230,7 @@ const SYSTEM_ORGANIZATIONS: Record<'DOAN_TNCS' | 'DANG_CSVN', OrganizationCatalo
 };
 
 export async function ensureProfileExpansionSchema(): Promise<void> {
-  if (pool) {
+  if (hasProfilePool()) {
     const requiredProfileTables = [
       'administrative_units',
       'administrative_unit_history',
@@ -278,7 +334,7 @@ export async function loadStandardDvhcFromCsvFile(options?: {
   const sampleFirst = parsed.records[0];
   const sampleLast = parsed.records[parsed.records.length - 1];
 
-  if (pool) {
+  if (hasProfilePool()) {
     if (!options?.forceReload) {
       const checkRes = await pool.query(
         `SELECT
@@ -388,7 +444,7 @@ export async function loadStandardDvhcFromCsvFile(options?: {
 
       await client.query('COMMIT');
     } catch (err) {
-      await client.query('ROLLBACK');
+      await client.query('ROLLBACK').catch(() => {});
       throw err;
     } finally {
       client.release();
@@ -577,7 +633,7 @@ export async function getAllAdministrativeUnits(filter?: {
   parentId?: string;
   status?: string;
 }): Promise<AdministrativeUnit[]> {
-  if (pool) {
+  if (hasProfilePool()) {
     const clauses: string[] = [];
     const params: any[] = [];
     if (filter?.unitLevel) {
@@ -632,7 +688,7 @@ export async function getCommunesByProvince(
   }
   const upperStatus = (status || 'ACTIVE').trim().toUpperCase();
 
-  if (pool) {
+  if (hasProfilePool()) {
     const provCheck = await pool.query(
       `SELECT id FROM administrative_units WHERE id = $1 AND unit_level = 'PROVINCE' LIMIT 1`,
       [cleanProvId]
@@ -673,7 +729,7 @@ export async function getCommunesByProvince(
 }
 
 export async function getAllAdministrativeUnitHistory(): Promise<AdministrativeUnitHistory[]> {
-  if (pool) {
+  if (hasProfilePool()) {
     const res = await pool.query('SELECT * FROM administrative_unit_history ORDER BY effective_date DESC, created_at DESC');
     return res.rows.map(mapAdminHistoryRow);
   }
@@ -739,7 +795,7 @@ export async function upsertAdministrativeUnit(input: Partial<AdministrativeUnit
     updatedAt: now,
   };
 
-  if (pool) {
+  if (hasProfilePool()) {
     await pool.query(
       `INSERT INTO administrative_units (
         id, official_code, unit_level, level_code, name, full_name, short_name, unit_type, parent_id,
@@ -900,7 +956,7 @@ export async function bulkImportAdministrativeUnits(rows: Array<{
     return { imported: 0, errors };
   }
 
-  if (pool) {
+  if (hasProfilePool()) {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
@@ -956,7 +1012,7 @@ export async function bulkImportAdministrativeUnits(rows: Array<{
       }
       await client.query('COMMIT');
     } catch (err) {
-      await client.query('ROLLBACK');
+      await client.query('ROLLBACK').catch(() => {});
       throw err;
     } finally {
       client.release();
@@ -1010,7 +1066,7 @@ export async function mergeAdministrativeUnit(params: {
     createdAt: nowIso(),
   };
 
-  if (pool) {
+  if (hasProfilePool()) {
     await pool.query(
       `INSERT INTO administrative_unit_history (
         id, source_unit_id, target_unit_id, change_type, resolution_no, effective_date, notes, created_by, created_at
@@ -1056,7 +1112,7 @@ export async function deleteAdministrativeUnit(id: string): Promise<void> {
     );
   }
 
-  if (pool) {
+  if (hasProfilePool()) {
     await pool.query('DELETE FROM administrative_units WHERE id = $1', [id]);
   } else {
     memoryStore.administrativeUnits = memoryStore.administrativeUnits.filter((u) => u.id !== id);
@@ -1088,7 +1144,7 @@ export async function loadStandardEthnicitiesFromCsvFile(options?: {
   const sampleFirst = parsed.records[0];
   const sampleLast = parsed.records[parsed.records.length - 1];
 
-  if (pool) {
+  if (hasProfilePool()) {
     if (!options?.forceReload) {
       const checkRes = await pool.query(
         `SELECT
@@ -1132,7 +1188,7 @@ export async function loadStandardEthnicitiesFromCsvFile(options?: {
       }
       await client.query('COMMIT');
     } catch (err) {
-      await client.query('ROLLBACK');
+      await client.query('ROLLBACK').catch(() => {});
       throw err;
     } finally {
       client.release();
@@ -1185,7 +1241,7 @@ export async function loadStandardEthnicitiesFromCsvFile(options?: {
 }
 
 export async function getAllEthnicities(): Promise<EthnicityCatalog[]> {
-  if (pool) {
+  if (hasProfilePool()) {
     const res = await pool.query('SELECT * FROM ethnicities ORDER BY sort_order ASC, official_code ASC');
     return res.rows.map((r: any) => ({
       id: r.id,
@@ -1218,7 +1274,7 @@ export async function upsertEthnicity(input: Partial<EthnicityCatalog> & { offic
     sortOrder: Number(input.sortOrder ?? matched?.sortOrder ?? existing.length + 1),
   };
 
-  if (pool) {
+  if (hasProfilePool()) {
     await pool.query(
       `INSERT INTO ethnicities (id, official_code, name, is_active, sort_order)
        VALUES ($1,$2,$3,$4,$5)
@@ -1243,7 +1299,7 @@ export async function deleteEthnicity(id: string): Promise<void> {
   if (demos.some((d) => d.ethnicityId === id)) {
     throw new Error('Không thể xóa dân tộc đã được hồ sơ sinh viên sử dụng.');
   }
-  if (pool) {
+  if (hasProfilePool()) {
     await pool.query('DELETE FROM ethnicities WHERE id = $1', [id]);
   } else {
     memoryStore.ethnicities = memoryStore.ethnicities.filter((e) => e.id !== id);
@@ -1273,7 +1329,7 @@ export async function loadStandardReligionsFromCsvFile(options?: {
   const sampleFirst = parsed.records[0];
   const sampleLast = parsed.records[parsed.records.length - 1];
 
-  if (pool) {
+  if (hasProfilePool()) {
     if (!options?.forceReload) {
       const checkRes = await pool.query(
         `SELECT
@@ -1323,7 +1379,7 @@ export async function loadStandardReligionsFromCsvFile(options?: {
       }
       await client.query('COMMIT');
     } catch (err) {
-      await client.query('ROLLBACK');
+      await client.query('ROLLBACK').catch(() => {});
       throw err;
     } finally {
       client.release();
@@ -1384,7 +1440,7 @@ export async function loadStandardReligionsFromCsvFile(options?: {
 }
 
 export async function getAllReligions(): Promise<ReligionCatalog[]> {
-  if (pool) {
+  if (hasProfilePool()) {
     const res = await pool.query('SELECT * FROM religions ORDER BY sort_order ASC, official_code ASC');
     return res.rows
       .map((r: any) => ({
@@ -1425,7 +1481,7 @@ export async function upsertReligion(input: Partial<ReligionCatalog> & { officia
     sortOrder: Number(input.sortOrder ?? matched?.sortOrder ?? existing.length + 1),
   };
 
-  if (pool) {
+  if (hasProfilePool()) {
     await pool.query(
       `INSERT INTO religions (id, official_code, name, is_active, sort_order)
        VALUES ($1,$2,$3,$4,$5)
@@ -1450,7 +1506,7 @@ export async function deleteReligion(id: string): Promise<void> {
   if (demos.some((d) => d.religionId === id)) {
     throw new Error('Không thể xóa tôn giáo đã được hồ sơ sinh viên sử dụng.');
   }
-  if (pool) {
+  if (hasProfilePool()) {
     await pool.query('DELETE FROM religions WHERE id = $1', [id]);
   } else {
     memoryStore.religions = memoryStore.religions.filter((e) => e.id !== id);
@@ -1459,7 +1515,7 @@ export async function deleteReligion(id: string): Promise<void> {
 }
 
 export async function getAllRelationshipTypes(): Promise<RelationshipTypeCatalog[]> {
-  if (pool) {
+  if (hasProfilePool()) {
     const res = await pool.query('SELECT * FROM relationship_types ORDER BY sort_order ASC, label_vi ASC');
     return res.rows.map((r: any) => ({
       id: r.id,
@@ -1492,7 +1548,7 @@ export async function upsertRelationshipType(
     sortOrder: Number(input.sortOrder ?? matched?.sortOrder ?? existing.length + 1),
   };
 
-  if (pool) {
+  if (hasProfilePool()) {
     await pool.query(
       `INSERT INTO relationship_types (id, code, label_vi, is_parental, is_active, sort_order)
        VALUES ($1,$2,$3,$4,$5,$6)
@@ -1518,7 +1574,7 @@ export async function deleteRelationshipType(id: string): Promise<void> {
   if (members.some((m) => m.relationshipTypeId === id)) {
     throw new Error('Không thể xóa loại quan hệ đang được thành viên gia đình sử dụng.');
   }
-  if (pool) {
+  if (hasProfilePool()) {
     await pool.query('DELETE FROM relationship_types WHERE id = $1', [id]);
   } else {
     memoryStore.relationshipTypes = memoryStore.relationshipTypes.filter((e) => e.id !== id);
@@ -1527,7 +1583,7 @@ export async function deleteRelationshipType(id: string): Promise<void> {
 }
 
 export async function getAllOrganizations(): Promise<OrganizationCatalog[]> {
-  if (pool) {
+  if (hasProfilePool()) {
     const res = await pool.query('SELECT * FROM organizations ORDER BY name ASC');
     return res.rows.map((r: any) => ({
       id: r.id,
@@ -1556,7 +1612,7 @@ export async function upsertOrganization(
     isActive: input.isActive !== undefined ? Boolean(input.isActive) : true,
   };
 
-  if (pool) {
+  if (hasProfilePool()) {
     await pool.query(
       `INSERT INTO organizations (id, code, name, is_active)
        VALUES ($1,$2,$3,$4)
@@ -1580,7 +1636,7 @@ export async function deleteOrganization(id: string): Promise<void> {
   if (memberships.some((m) => m.organizationId === id)) {
     throw new Error('Không thể xóa tổ chức đã có hồ sơ sinh viên tham gia.');
   }
-  if (pool) {
+  if (hasProfilePool()) {
     await pool.query('DELETE FROM organizations WHERE id = $1', [id]);
   } else {
     memoryStore.organizations = memoryStore.organizations.filter((e) => e.id !== id);
@@ -1596,7 +1652,7 @@ async function resolveOrEnsureSystemRelationshipType(
   if (matched) return matched;
 
   const def = SYSTEM_RELATIONSHIP_TYPES[code];
-  if (pool) {
+  if (hasProfilePool()) {
     await pool.query(
       `INSERT INTO relationship_types (id, code, label_vi, is_parental, is_active, sort_order)
        VALUES ($1,$2,$3,$4,$5,$6)
@@ -1623,7 +1679,7 @@ async function resolveOrEnsureSystemOrganization(
   const matchedByName = existing.find((o) => o.name.trim().toLowerCase() === def.name.toLowerCase());
   if (matchedByName) return matchedByName;
 
-  if (pool) {
+  if (hasProfilePool()) {
     await pool.query(
       `INSERT INTO organizations (id, code, name, is_active)
        VALUES ($1,$2,$3,$4)
@@ -1649,7 +1705,7 @@ export async function getAllStudentAddresses(maSV?: string): Promise<StudentAddr
   const [units, raw] = await Promise.all([
     getAllAdministrativeUnits(),
     (async () => {
-      if (pool) {
+      if (hasProfilePool()) {
         const res = maSV
           ? await pool.query('SELECT * FROM student_addresses WHERE LOWER(ma_sv) = LOWER($1) ORDER BY created_at DESC', [maSV])
           : await pool.query('SELECT * FROM student_addresses ORDER BY created_at DESC');
@@ -1739,7 +1795,7 @@ export async function upsertStudentAddress(
     updatedAt: now,
   };
 
-  if (pool) {
+  if (hasProfilePool()) {
     await pool.query(
       `INSERT INTO student_addresses (
         id, ma_sv, address_type, province_unit_id, commune_unit_id, address_detail,
@@ -1800,7 +1856,7 @@ export async function upsertStudentAddress(
 }
 
 export async function deleteStudentAddress(id: string): Promise<void> {
-  if (pool) {
+  if (hasProfilePool()) {
     await pool.query('DELETE FROM student_addresses WHERE id = $1', [id]);
   } else {
     memoryStore.studentAddresses = memoryStore.studentAddresses.filter((a) => a.id !== id);
@@ -1811,7 +1867,7 @@ export async function deleteStudentAddress(id: string): Promise<void> {
 // ==================== 3. DEMOGRAPHICS (ETHNICITIES & RELIGIONS) ====================
 
 async function getAllDemographicsRaw(): Promise<StudentDemographics[]> {
-  if (pool) {
+  if (hasProfilePool()) {
     const res = await pool.query('SELECT * FROM student_demographics');
     return res.rows.map((r: any) => ({
       maSV: r.ma_sv,
@@ -1903,7 +1959,7 @@ export async function upsertStudentDemographics(
     updatedAt: now,
   };
 
-  if (pool) {
+  if (hasProfilePool()) {
     await pool.query(
       `INSERT INTO student_demographics (
         ma_sv, ethnicity_id, ethnicity_status, religion_id, religion_status,
@@ -1951,7 +2007,7 @@ export async function upsertStudentDemographics(
 // ==================== 4. FAMILY PROFILES, MEMBERS & CONTACTS ====================
 
 async function getAllFamilyProfilesRaw(): Promise<StudentFamilyProfile[]> {
-  if (pool) {
+  if (hasProfilePool()) {
     const res = await pool.query('SELECT * FROM student_family_profiles');
     return res.rows.map((r: any) => ({
       id: r.id,
@@ -1972,7 +2028,7 @@ async function getAllFamilyProfilesRaw(): Promise<StudentFamilyProfile[]> {
 }
 
 async function getAllFamilyMembersRaw(): Promise<StudentFamilyMember[]> {
-  if (pool) {
+  if (hasProfilePool()) {
     const [mRes, cRes] = await Promise.all([
       pool.query('SELECT * FROM student_family_members ORDER BY is_emergency_contact DESC, is_primary_contact DESC, created_at ASC'),
       pool.query('SELECT * FROM family_member_contacts ORDER BY is_emergency DESC, is_primary DESC, created_at ASC'),
@@ -2108,7 +2164,7 @@ export async function upsertStudentFamilyProfile(
     updatedAt: now,
   };
 
-  if (pool) {
+  if (hasProfilePool()) {
     await pool.query(
       `INSERT INTO student_family_profiles (
         id, ma_sv, family_structure_status, data_completeness_state, verification_status,
@@ -2244,7 +2300,7 @@ export async function upsertStudentFamilyMember(
     updatedAt: now,
   };
 
-  if (pool) {
+  if (hasProfilePool()) {
     await pool.query(
       `INSERT INTO student_family_members (
         id, family_profile_id, ma_sv, relationship_type_id, full_name, birth_year,
@@ -2329,7 +2385,7 @@ export async function upsertStudentFamilyMember(
 }
 
 export async function deleteStudentFamilyMember(memberId: string): Promise<void> {
-  if (pool) {
+  if (hasProfilePool()) {
     await pool.query('DELETE FROM student_family_members WHERE id = $1', [memberId]);
   } else {
     memoryStore.studentFamilyMembers = memoryStore.studentFamilyMembers.filter((m) => m.id !== memberId);
@@ -2343,7 +2399,7 @@ export async function deleteStudentFamilyMember(memberId: string): Promise<void>
 // ==================== 5. ORGANIZATIONS (ĐOÀN / ĐẢNG) ====================
 
 async function getAllOrganizationMembershipsRaw(): Promise<StudentOrganizationMembership[]> {
-  if (pool) {
+  if (hasProfilePool()) {
     const res = await pool.query('SELECT * FROM student_organization_memberships ORDER BY created_at ASC');
     return res.rows.map((r: any) => ({
       id: r.id,
@@ -2462,7 +2518,7 @@ export async function upsertStudentOrganizationMembership(
     updatedAt: now,
   };
 
-  if (pool) {
+  if (hasProfilePool()) {
     await pool.query(
       `INSERT INTO student_organization_memberships (
         id, ma_sv, organization_id, membership_status, join_date, official_date,
@@ -2510,7 +2566,7 @@ export async function upsertStudentOrganizationMembership(
 }
 
 export async function deleteStudentOrganizationMembership(id: string): Promise<void> {
-  if (pool) {
+  if (hasProfilePool()) {
     await pool.query('DELETE FROM student_organization_memberships WHERE id = $1', [id]);
   } else {
     memoryStore.studentOrganizationMemberships = memoryStore.studentOrganizationMemberships.filter(
@@ -3694,7 +3750,7 @@ export async function cleanupStudentExpansionData(maSV: string): Promise<void> {
   const clean = maSV.trim().toLowerCase();
   if (!clean) return;
 
-  if (pool) {
+  if (hasProfilePool()) {
     try {
       await pool.query(`DELETE FROM "student_addresses" WHERE LOWER("ma_sv") = $1`, [clean]);
       await pool.query(`DELETE FROM "student_demographics" WHERE LOWER("ma_sv") = $1`, [clean]);
@@ -3741,7 +3797,7 @@ export async function cleanupStudentExpansionData(maSV: string): Promise<void> {
 }
 
 export async function clearAllStudentExpansionData(): Promise<void> {
-  if (pool) {
+  if (hasProfilePool()) {
     try {
       await pool.query(`DELETE FROM "family_member_contacts"`);
       await pool.query(`DELETE FROM "student_family_members"`);

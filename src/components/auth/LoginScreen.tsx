@@ -134,27 +134,9 @@ function readInitialContactConfig(users: User[]): LoginContactConfig {
     contactEmail: adminUser?.email || DEFAULT_LOGIN_CONTACT.contactEmail,
   };
   try {
-    const saved = localStorage.getItem('app_system_config');
-    if (saved) {
-      const parsed = JSON.parse(saved);
-      return {
-        adminName: parsed.adminName || base.adminName,
-        adminUnit: parsed.adminUnit || base.adminUnit,
-        hotline: parsed.hotline || base.hotline,
-        contactEmail: parsed.contactEmail || base.contactEmail,
-        supportHours: parsed.supportHours || base.supportHours,
-        facebookUrl: parsed.facebookUrl || base.facebookUrl,
-        tiktokUrl: parsed.tiktokUrl || base.tiktokUrl,
-        zaloUrl: parsed.zaloUrl || base.zaloUrl,
-        holidayThemeMode: parsed.holidayThemeMode || base.holidayThemeMode,
-        holidayBannerText:
-          typeof parsed.holidayBannerText === 'string'
-            ? parsed.holidayBannerText
-            : base.holidayBannerText,
-      };
-    }
+    localStorage.removeItem('app_system_config');
   } catch {
-    // ignore
+    // ignore storage errors
   }
   return base;
 }

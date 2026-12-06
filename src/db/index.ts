@@ -23,17 +23,92 @@ export class ServiceUnavailableError extends Error {
   }
 }
 
+export const SERVICE_UNAVAILABLE_RESPONSE = Object.freeze({
+  success: false,
+  code: 'SERVICE_UNAVAILABLE',
+  message: 'Cơ sở dữ liệu hiện không khả dụng. Vui lòng thử lại sau.',
+});
+
+const PG_UNAVAILABLE_SQLSTATES = new Set([
+  '57P01', // admin_shutdown
+  '57P02', // crash_shutdown
+  '57P03', // cannot_connect_now
+  '08000', // connection_exception
+  '08001', // sqlclient_unable_to_establish_sqlconnection
+  '08003', // connection_does_not_exist
+  '08004', // sqlserver_rejected_establishment_of_sqlconnection
+  '08006', // connection_failure
+  '08007', // transaction_resolution_unknown
+]);
+
+const PG_UNAVAILABLE_NETWORK_CODES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'EPIPE',
+  'EHOSTUNREACH',
+  'ENOTFOUND',
+  'ENETUNREACH',
+]);
+
+const PG_UNAVAILABLE_MESSAGE_PATTERNS = [
+  'connection terminated',
+  'connection ended unexpectedly',
+  'terminating connection due to administrator command',
+  'the database system is shutting down',
+  'the database system is starting up',
+  'cannot use a pool after calling end on the pool',
+  'timeout exceeded when trying to connect',
+  'client has encountered a connection error',
+  'econnrefused',
+  'econnreset',
+];
+
 export const isProductionStrictDbMode = (): boolean => {
   return process.env.NODE_ENV === 'production' || process.env.STRICT_DB_MODE === 'true';
 };
 
-export const isServiceUnavailableError = (err: unknown): err is ServiceUnavailableError => {
-  if (!err || typeof err !== 'object') return false;
-  return (
+export const isServiceUnavailableError = (err: unknown, depth = 0): boolean => {
+  if (!err || typeof err !== 'object' || depth > 4) return false;
+  const e = err as any;
+  if (
     err instanceof ServiceUnavailableError ||
-    (err as any).code === 'SERVICE_UNAVAILABLE' ||
-    (err as any).statusCode === 503
-  );
+    e.code === 'SERVICE_UNAVAILABLE' ||
+    e.statusCode === 503
+  ) {
+    return true;
+  }
+  const code = typeof e.code === 'string' ? e.code.trim().toUpperCase() : '';
+  if (code && (PG_UNAVAILABLE_SQLSTATES.has(code) || PG_UNAVAILABLE_NETWORK_CODES.has(code))) {
+    return true;
+  }
+  const msg = typeof e.message === 'string' ? e.message.toLowerCase() : '';
+  if (msg && PG_UNAVAILABLE_MESSAGE_PATTERNS.some((pattern) => msg.includes(pattern))) {
+    return true;
+  }
+  if (e.cause && typeof e.cause === 'object') {
+    return isServiceUnavailableError(e.cause, depth + 1);
+  }
+  return false;
+};
+
+export const isRawPostgresError = (err: unknown, depth = 0): boolean => {
+  if (!err || typeof err !== 'object' || depth > 4) return false;
+  const e = err as any;
+  const hasSqlState = typeof e.code === 'string' && /^[0-9A-Z]{5}$/.test(e.code);
+  const hasPgFields = Boolean(e.severity && (e.routine || e.file || e.where || e.schema || e.table));
+  const msg = typeof e.message === 'string' ? e.message : '';
+  const looksLikePgMessage =
+    msg.startsWith('Failed query:') ||
+    msg.includes('relation "') ||
+    msg.includes('column "') ||
+    msg.includes('syntax error at or near') ||
+    msg.includes('pg-pool');
+  if (hasSqlState || hasPgFields || looksLikePgMessage) return true;
+  if (e.cause && typeof e.cause === 'object') {
+    return isRawPostgresError(e.cause, depth + 1);
+  }
+  return false;
 };
 
 export const hasPostgresConfig = (): boolean => {
