@@ -204,6 +204,7 @@ export async function ensureDatabaseSchema() {
         'audit_logs',
         'id_mapping',
         'migration_conflict_log',
+        'system_config',
       ];
       const checkRes = await client.query(
         `SELECT
@@ -233,6 +234,14 @@ export async function ensureDatabaseSchema() {
         return;
       }
       await client.query(`
+        CREATE TABLE IF NOT EXISTS "system_config" (
+          "config_key" text PRIMARY KEY NOT NULL,
+          "config_json" jsonb NOT NULL DEFAULT '{}'::jsonb,
+          "version" integer NOT NULL DEFAULT 1,
+          "updated_by" text,
+          "updated_at" timestamptz NOT NULL DEFAULT now()
+        );
+
         CREATE TABLE IF NOT EXISTS "users" (
           "id" text PRIMARY KEY NOT NULL,
           "username" text NOT NULL UNIQUE,
@@ -454,6 +463,18 @@ export async function ensureDatabaseSchema() {
 
         ALTER TABLE "thi_lai_hoc_lai" ADD COLUMN IF NOT EXISTS "hoc_ky_id" text;
         ALTER TABLE "thi_lai_hoc_lai" ADD COLUMN IF NOT EXISTS "nam_hoc_id" text;
+
+        ALTER TABLE "ren_luyen" ADD COLUMN IF NOT EXISTS "diem_muc_1" integer;
+        ALTER TABLE "ren_luyen" ADD COLUMN IF NOT EXISTS "diem_muc_2" integer;
+        ALTER TABLE "ren_luyen" ADD COLUMN IF NOT EXISTS "diem_muc_3" integer;
+        ALTER TABLE "ren_luyen" ADD COLUMN IF NOT EXISTS "hoc_ky" text;
+
+        ALTER TABLE "audit_logs" ADD COLUMN IF NOT EXISTS "actor_user_id" text;
+        ALTER TABLE "audit_logs" ADD COLUMN IF NOT EXISTS "entity_type" text;
+        ALTER TABLE "audit_logs" ADD COLUMN IF NOT EXISTS "entity_id" text;
+        ALTER TABLE "audit_logs" ADD COLUMN IF NOT EXISTS "before_json" jsonb;
+        ALTER TABLE "audit_logs" ADD COLUMN IF NOT EXISTS "after_json" jsonb;
+        ALTER TABLE "audit_logs" ADD COLUMN IF NOT EXISTS "reason" text;
 
         CREATE TABLE IF NOT EXISTS "id_mapping" (
           "id" text PRIMARY KEY NOT NULL,
