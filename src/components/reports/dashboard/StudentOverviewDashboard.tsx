@@ -73,6 +73,55 @@ function getExamTypeLabel(loai: ThongBaoKiemTra['loai']): string {
   }
 }
 
+function toFiniteNumber(val: unknown): number | null {
+  if (val === null || val === undefined || val === '') return null;
+  const n = typeof val === 'number' ? val : Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
+interface NormalizedScheduleSlot {
+  thu: number;
+  tietBatDau: number;
+  soTiet: number;
+  phong: string;
+  coSo: string;
+}
+
+function parseScheduleSlots(sch: ThoiKhoaBieu): NormalizedScheduleSlot[] {
+  let rawSlots: unknown = sch?.lichHoc;
+  if (typeof rawSlots === 'string') {
+    try {
+      rawSlots = JSON.parse(rawSlots);
+    } catch {
+      rawSlots = [];
+    }
+  }
+  if (Array.isArray(rawSlots) && rawSlots.length > 0) {
+    return rawSlots
+      .filter((slot): slot is Record<string, unknown> => Boolean(slot && typeof slot === 'object'))
+      .map((slot) => ({
+        thu: toFiniteNumber(slot.thu) ?? 2,
+        tietBatDau: toFiniteNumber(slot.tietBatDau) ?? 1,
+        soTiet: toFiniteNumber(slot.soTiet) ?? 3,
+        phong: typeof slot.phong === 'string' && slot.phong.trim() ? slot.phong : sch.phongHoc || 'Chưa xếp phòng',
+        coSo: typeof slot.coSo === 'string' ? slot.coSo : '',
+      }));
+  }
+  const fallbackThu = toFiniteNumber(sch?.thu);
+  if (fallbackThu !== null) {
+    return [
+      {
+        thu: fallbackThu,
+        tietBatDau: toFiniteNumber(sch?.tietBatDau) ?? 1,
+        soTiet: toFiniteNumber(sch?.soTiet) ?? 3,
+        phong: sch?.phongHoc || 'Chưa xếp phòng',
+        coSo: '',
+      },
+    ];
+  }
+  return [];
+}
+
 export const StudentOverviewDashboard: React.FC<StudentOverviewDashboardProps> = ({
   studentCode,
   studentObj,
@@ -91,16 +140,18 @@ export const StudentOverviewDashboard: React.FC<StudentOverviewDashboardProps> =
   const myCode = (studentCode || '').trim().toLowerCase();
   const myClass = (studentObj?.lop || '').trim().toLowerCase();
 
-  const semesterSep = activeSemester.indexOf('-');
-  const currentActiveSemester = semesterSep >= 0 ? activeSemester.slice(0, semesterSep) : activeSemester;
+  const safeActiveSemester = String(activeSemester || '');
+  const semesterSep = safeActiveSemester.indexOf('-');
+  const currentActiveSemester = semesterSep >= 0 ? safeActiveSemester.slice(0, semesterSep) : safeActiveSemester;
 
   // Student's schedule records
   const mySchedule = useMemo(() => {
     if (!myCode) return [];
-    return schedule.filter((sch) => {
-      const matchStu = sch.maSV && sch.maSV.toLowerCase() === myCode;
-      const matchCls = sch.lop && myClass && sch.lop.toLowerCase() === myClass;
-      const matchHk = !sch.hocKy || !currentActiveSemester || sch.hocKy === currentActiveSemester || sch.hocKy.includes(currentActiveSemester);
+    return (schedule || []).filter((sch) => {
+      const matchStu = Boolean(sch?.maSV && String(sch.maSV).trim().toLowerCase() === myCode);
+      const matchCls = Boolean(sch?.lop && myClass && String(sch.lop).trim().toLowerCase() === myClass);
+      const schHk = sch?.hocKy ? String(sch.hocKy) : '';
+      const matchHk = !schHk || !currentActiveSemester || schHk === currentActiveSemester || schHk.includes(currentActiveSemester);
       return (matchStu || matchCls) && matchHk;
     });
   }, [schedule, myCode, myClass, currentActiveSemester]);
@@ -122,27 +173,14 @@ export const StudentOverviewDashboard: React.FC<StudentOverviewDashboardProps> =
       isToday: boolean;
     }> = [];
 
-    mySchedule.forEach((sch) => {
-      const slots =
-        sch.lichHoc && sch.lichHoc.length > 0
-          ? sch.lichHoc
-          : sch.thu
-          ? [
-              {
-                thu: sch.thu,
-                tietBatDau: sch.tietBatDau || 1,
-                soTiet: sch.soTiet || 3,
-                phong: sch.phongHoc || 'Chưa xếp phòng',
-                coSo: '',
-              },
-            ]
-          : [];
+    mySchedule.forEach((sch, schIdx) => {
+      const slots = parseScheduleSlots(sch);
 
       slots.forEach((slot, idx) => {
         list.push({
-          id: `${sch.id}-${idx}`,
-          maMH: sch.maMH,
-          tenMH: sch.tenMH || sch.maMH,
+          id: `${sch.id || sch.maMH || schIdx}-${idx}`,
+          maMH: sch.maMH || '',
+          tenMH: sch.tenMH || sch.maMH || 'Học phần',
           giangVien: sch.giangVien || 'Khoa phân công',
           thu: slot.thu,
           tietBatDau: slot.tietBatDau,
@@ -211,67 +249,74 @@ export const StudentOverviewDashboard: React.FC<StudentOverviewDashboardProps> =
 
     mySchedule.forEach((sch) => {
       if (!sch.maMH || map.has(sch.maMH)) return;
-      const credits = sch.soTinChi || 3;
+      const credits = toFiniteNumber(sch.soTinChi) ?? 3;
+      const firstSlot = parseScheduleSlots(sch)[0];
       map.set(sch.maMH, {
         maMH: sch.maMH,
         tenMH: sch.tenMH || sch.maMH,
-        soTinChi: credits,
+        soTinChi: credits > 0 ? credits : 3,
         giangVien: sch.giangVien || 'Khoa phân công',
-        phong: sch.lichHoc?.[0]?.phong || sch.phongHoc || 'Chưa xếp phòng',
+        phong: firstSlot?.phong || sch.phongHoc || 'Chưa xếp phòng',
         score4: null,
         missedPeriods: 0,
-        totalPeriods: credits * 15,
+        totalPeriods: (credits > 0 ? credits : 3) * 15,
         absencePct: 0,
       });
     });
 
-    subjects.forEach((sub) => {
-      const matchCls = !sub.lop || sub.lop === 'all' || (myClass && sub.lop.toLowerCase() === myClass);
-      const matchHk = !sub.hocKy || !currentActiveSemester || sub.hocKy === currentActiveSemester;
+    (subjects || []).forEach((sub) => {
+      const subLop = sub?.lop ? String(sub.lop).trim().toLowerCase() : '';
+      const matchCls = !subLop || subLop === 'all' || (Boolean(myClass) && subLop === myClass);
+      const matchHk = !sub?.hocKy || !currentActiveSemester || sub.hocKy === currentActiveSemester;
       if (matchCls && matchHk && sub.maMH && !map.has(sub.maMH)) {
-        const credits = sub.soTinChi || 3;
+        const credits = toFiniteNumber(sub.soTinChi) ?? 3;
+        const safeCredits = credits > 0 ? credits : 3;
         map.set(sub.maMH, {
           maMH: sub.maMH,
           tenMH: sub.tenMH || sub.maMH,
-          soTinChi: credits,
+          soTinChi: safeCredits,
           giangVien: 'Khoa phân công',
           phong: 'Chưa xếp phòng',
           score4: null,
           missedPeriods: 0,
-          totalPeriods: credits * 15,
+          totalPeriods: safeCredits * 15,
           absencePct: 0,
         });
       }
     });
 
     myActiveSemesterGrades.forEach((g) => {
-      const credits = g.soTinChi || 3;
+      if (!g?.maMH) return;
+      const credits = toFiniteNumber(g.soTinChi) ?? 3;
+      const safeCredits = credits > 0 ? credits : 3;
       const existing = map.get(g.maMH);
+      const numThang4 = toFiniteNumber(g.diemThang4);
+      const numTongKet10 = toFiniteNumber(g.diemTongKet10);
       const s4 =
-        typeof g.diemThang4 === 'number' && !Number.isNaN(g.diemThang4)
-          ? g.diemThang4
-          : typeof g.diemTongKet10 === 'number' && !Number.isNaN(g.diemTongKet10)
-          ? convertGradeScale(g.diemTongKet10).thang4
+        numThang4 !== null
+          ? numThang4
+          : numTongKet10 !== null
+          ? convertGradeScale(numTongKet10).thang4
           : null;
       if (existing) {
         existing.diem = g;
         existing.score4 = s4;
         if (g.tenMH) existing.tenMH = g.tenMH;
-        if (g.soTinChi) {
-          existing.soTinChi = g.soTinChi;
-          existing.totalPeriods = g.soTinChi * 15;
+        if (toFiniteNumber(g.soTinChi)) {
+          existing.soTinChi = safeCredits;
+          existing.totalPeriods = safeCredits * 15;
         }
       } else {
         map.set(g.maMH, {
           maMH: g.maMH,
           tenMH: g.tenMH || g.maMH,
-          soTinChi: credits,
+          soTinChi: safeCredits,
           giangVien: 'Khoa phân công',
           phong: 'Chưa xếp phòng',
           diem: g,
           score4: s4,
           missedPeriods: 0,
-          totalPeriods: credits * 15,
+          totalPeriods: safeCredits * 15,
           absencePct: 0,
         });
       }
@@ -280,7 +325,7 @@ export const StudentOverviewDashboard: React.FC<StudentOverviewDashboardProps> =
     map.forEach((course, maMH) => {
       const missed = myAllSemesterAttendance
         .filter((a) => a.maMH === maMH)
-        .reduce((sum, a) => sum + Number(a.soTietNghi || 0), 0);
+        .reduce((sum, a) => sum + (toFiniteNumber(a.soTietNghi) ?? 0), 0);
       course.missedPeriods = missed;
       course.absencePct = course.totalPeriods > 0 ? Math.round((missed / course.totalPeriods) * 1000) / 10 : 0;
     });
@@ -313,10 +358,12 @@ export const StudentOverviewDashboard: React.FC<StudentOverviewDashboardProps> =
     const failedCourses: typeof myCourses = [];
 
     graded.forEach((c) => {
-      w4 += (c.score4 || 0) * c.soTinChi;
-      w10 += (c.diem?.diemTongKet10 || 0) * c.soTinChi;
+      const s4 = toFiniteNumber(c.score4) ?? 0;
+      const s10 = toFiniteNumber(c.diem?.diemTongKet10) ?? 0;
+      w4 += s4 * c.soTinChi;
+      w10 += s10 * c.soTinChi;
       gradedCredits += c.soTinChi;
-      if ((c.score4 || 0) >= 1.0 && c.diem?.trangThai !== 'FAILED') {
+      if (s4 >= 1.0 && c.diem?.trangThai !== 'FAILED') {
         passedCredits += c.soTinChi;
       } else {
         failedCourses.push(c);
@@ -399,12 +446,13 @@ export const StudentOverviewDashboard: React.FC<StudentOverviewDashboardProps> =
     const items: DashboardAlertItem[] = [];
 
     academicSummary.failedCourses.forEach((c) => {
+      const safeScore4 = toFiniteNumber(c.score4);
       items.push({
         id: `stu-fail-${c.maMH}`,
         severity: 'CRITICAL',
         category: 'ACADEMIC',
         what: `Học phần chưa đạt: ${c.tenMH}`,
-        who: `Điểm Hệ 4: ${c.score4?.toFixed(1) ?? '0.0'} (< 1.0)`,
+        who: `Điểm Hệ 4: ${safeScore4 !== null ? safeScore4.toFixed(1) : '0.0'} (< 1.0)`,
         why: 'Cần theo dõi kế hoạch đăng ký thi lại hoặc học lại để đảm bảo tiến độ tín chỉ',
         actionLabel: 'Xem Thi lại & Học lại',
         targetView: 'retakes',
@@ -424,13 +472,14 @@ export const StudentOverviewDashboard: React.FC<StudentOverviewDashboardProps> =
       });
     });
 
-    if (myTraining.current && myTraining.current.diemRL < 50) {
+    const currentTrainingScore = toFiniteNumber(myTraining.current?.diemRL);
+    if (myTraining.current && currentTrainingScore !== null && currentTrainingScore < 50) {
       items.push({
         id: 'stu-low-training',
         severity: 'CRITICAL',
         category: 'TRAINING',
-        what: `Điểm rèn luyện tháng ${myTraining.current.thang} ở mức thấp (${myTraining.current.diemRL}/100)`,
-        who: `Xếp loại: ${getTrainingClassification(myTraining.current.diemRL)}`,
+        what: `Điểm rèn luyện tháng ${myTraining.current.thang} ở mức thấp (${currentTrainingScore}/100)`,
+        who: `Xếp loại: ${getTrainingClassification(currentTrainingScore)}`,
         why: 'Cần tích cực tham gia hoạt động và tuân thủ kỷ luật để cải thiện điểm',
         actionLabel: 'Xem điểm rèn luyện',
         targetView: 'training',
@@ -440,12 +489,13 @@ export const StudentOverviewDashboard: React.FC<StudentOverviewDashboardProps> =
     myRetakes
       .filter((r) => r.trangThai === 'CHO_DUYET')
       .forEach((r) => {
+        const fee = toFiniteNumber(r.phiDiem);
         items.push({
           id: `stu-retake-${r.id}`,
           severity: 'WARNING',
           category: 'RETAKE',
           what: `Đơn ${r.loaiDangKy === 'THI_LAI' ? 'thi lại' : 'học lại'} môn ${r.tenMH} đang chờ duyệt`,
-          who: `Mã môn ${r.maMH}${r.phiDiem ? ` · Lệ phí ${r.phiDiem.toLocaleString('vi-VN')} đ` : ''}`,
+          who: `Mã môn ${r.maMH}${fee ? ` · Lệ phí ${fee.toLocaleString('vi-VN')} đ` : ''}`,
           why: 'Theo dõi trạng thái phê duyệt và lịch thi bổ sung',
           actionLabel: 'Kiểm tra đơn đăng ký',
           targetView: 'retakes',
@@ -469,6 +519,10 @@ export const StudentOverviewDashboard: React.FC<StudentOverviewDashboardProps> =
     return items;
   }, [academicSummary.failedCourses, highAbsenceCourses, myTraining.current, myRetakes, myExams]);
 
+  const safeGpa4 = toFiniteNumber(academicSummary.gpa4);
+  const safeGpa10 = toFiniteNumber(academicSummary.gpa10);
+  const currentRlScore = toFiniteNumber(myTraining.current?.diemRL);
+
   // Tier 1: Know Now (4 Student KPIs)
   const kpiItems: DashboardKpiItem[] = [
     {
@@ -488,9 +542,9 @@ export const StudentOverviewDashboard: React.FC<StudentOverviewDashboardProps> =
     {
       id: 'stu-kpi-gpa',
       label: 'Kết quả học tập (Hệ 4)',
-      value: academicSummary.hasGrades && academicSummary.gpa4 !== null ? academicSummary.gpa4.toFixed(2) : 'Chưa có',
+      value: academicSummary.hasGrades && safeGpa4 !== null ? safeGpa4.toFixed(2) : 'Chưa có',
       context: academicSummary.hasGrades
-        ? `Hệ 10: ${academicSummary.gpa10?.toFixed(2)} · ${academicSummary.passedCredits}/${academicSummary.totalCredits} TC đạt`
+        ? `Hệ 10: ${safeGpa10 !== null ? safeGpa10.toFixed(2) : '—'} · ${academicSummary.passedCredits}/${academicSummary.totalCredits} TC đạt`
         : `${myCourses.length} học phần đăng ký`,
       statusLabel: academicSummary.failedCourses.length > 0
         ? `${academicSummary.failedCourses.length} môn chưa đạt`
@@ -507,7 +561,7 @@ export const StudentOverviewDashboard: React.FC<StudentOverviewDashboardProps> =
       id: 'stu-kpi-attendance',
       label: 'Chuyên cần của tôi',
       value: `${totalMissedInWindow} tiết`,
-      context: `Phạm vi: ${getTimePresetLabel(timePreset, undefined, undefined, activeSemester)}`,
+      context: `Phạm vi: ${getTimePresetLabel(timePreset, undefined, undefined, safeActiveSemester)}`,
       statusLabel:
         highAbsenceCourses.length > 0
           ? `${highAbsenceCourses.length} môn cần chú ý chuyên cần`
@@ -519,18 +573,18 @@ export const StudentOverviewDashboard: React.FC<StudentOverviewDashboardProps> =
     {
       id: 'stu-kpi-training',
       label: 'Điểm rèn luyện',
-      value: myTraining.current ? `${myTraining.current.diemRL}/100` : 'Chưa có',
+      value: myTraining.current && currentRlScore !== null ? `${currentRlScore}/100` : 'Chưa có',
       context: myTraining.current
         ? `Tháng ${myTraining.current.thang}/${myTraining.current.nam || new Date().getFullYear()}`
         : 'Chưa có dữ liệu đánh giá',
-      statusLabel: myTraining.current
-        ? getTrainingClassification(myTraining.current.diemRL)
+      statusLabel: myTraining.current && currentRlScore !== null
+        ? getTrainingClassification(currentRlScore)
         : 'Chờ cập nhật',
-      statusTone: !myTraining.current
+      statusTone: !myTraining.current || currentRlScore === null
         ? 'neutral'
-        : myTraining.current.diemRL >= 80
+        : currentRlScore >= 80
         ? 'good'
-        : myTraining.current.diemRL >= 50
+        : currentRlScore >= 50
         ? 'warning'
         : 'critical',
       actionHint: 'Chi tiết',
@@ -784,7 +838,10 @@ export const StudentOverviewDashboard: React.FC<StudentOverviewDashboardProps> =
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                  {myCourses.map((c) => (
+                  {myCourses.map((c) => {
+                    const safeDiem10 = toFiniteNumber(c.diem?.diemTongKet10);
+                    const safeDiem4 = toFiniteNumber(c.score4);
+                    return (
                     <tr key={c.maMH} className="hover:bg-blue-50/40 dark:hover:bg-blue-950/20">
                       <td className="py-2.5 px-3">
                         <div className="font-semibold text-slate-900 dark:text-slate-100">{c.tenMH}</div>
@@ -792,10 +849,10 @@ export const StudentOverviewDashboard: React.FC<StudentOverviewDashboardProps> =
                       </td>
                       <td className="py-2.5 px-3 text-center font-mono tabular-nums">{c.soTinChi}</td>
                       <td className="py-2.5 px-3 text-center font-mono tabular-nums">
-                        {c.diem ? c.diem.diemTongKet10.toFixed(1) : '—'}
+                        {safeDiem10 !== null ? safeDiem10.toFixed(1) : '—'}
                       </td>
                       <td className="py-2.5 px-3 text-center font-mono tabular-nums font-semibold">
-                        {c.score4 !== null ? c.score4.toFixed(1) : '—'}
+                        {safeDiem4 !== null ? safeDiem4.toFixed(1) : '—'}
                       </td>
                       <td className="py-2.5 px-3 text-center font-mono tabular-nums">
                         <span
@@ -811,14 +868,15 @@ export const StudentOverviewDashboard: React.FC<StudentOverviewDashboardProps> =
                       <td className="py-2.5 px-3 text-right whitespace-nowrap">
                         {!c.diem ? (
                           <span className="text-slate-500 dark:text-slate-400">Đang học</span>
-                        ) : (c.score4 ?? 0) >= 1.0 && c.diem.trangThai !== 'FAILED' ? (
+                        ) : (safeDiem4 ?? 0) >= 1.0 && c.diem.trangThai !== 'FAILED' ? (
                           <span className="text-emerald-700 dark:text-emerald-400 font-semibold">Đạt</span>
                         ) : (
                           <span className="text-rose-700 dark:text-rose-400 font-semibold">Chưa đạt</span>
                         )}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -857,31 +915,34 @@ export const StudentOverviewDashboard: React.FC<StudentOverviewDashboardProps> =
                     Tháng {myTraining.current.thang}/{myTraining.current.nam || new Date().getFullYear()}
                   </span>
                   <span className="font-mono tabular-nums text-base font-bold text-slate-900 dark:text-slate-100">
-                    {myTraining.current.diemRL}/100 · {getTrainingClassification(myTraining.current.diemRL)}
+                    {currentRlScore ?? 0}/100 · {getTrainingClassification(currentRlScore ?? 0)}
                   </span>
                 </div>
                 <div className="w-full h-2 rounded bg-slate-100 dark:bg-slate-800 overflow-hidden">
                   <div
                     className={`h-full rounded ${
-                      myTraining.current.diemRL >= 80
+                      (currentRlScore ?? 0) >= 80
                         ? 'bg-emerald-600'
-                        : myTraining.current.diemRL >= 50
+                        : (currentRlScore ?? 0) >= 50
                         ? 'bg-amber-500'
                         : 'bg-rose-600'
                     }`}
-                    style={{ width: `${Math.min(100, myTraining.current.diemRL)}%` }}
+                    style={{ width: `${Math.min(100, Math.max(0, currentRlScore ?? 0))}%` }}
                   />
                 </div>
                 {myTraining.history.length > 1 && (
                   <div className="pt-2 border-t border-slate-100 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
-                    {myTraining.history.slice(1, 4).map((h) => (
-                      <div key={h.id} className="py-1.5 flex items-center justify-between font-mono tabular-nums">
-                        <span className="text-slate-600 dark:text-slate-400">Tháng {h.thang}/{h.nam}</span>
-                        <span className="font-semibold text-slate-900 dark:text-slate-100">
-                          {h.diemRL}đ ({getTrainingClassification(h.diemRL)})
-                        </span>
-                      </div>
-                    ))}
+                    {myTraining.history.slice(1, 4).map((h) => {
+                      const hScore = toFiniteNumber(h.diemRL) ?? 0;
+                      return (
+                        <div key={h.id} className="py-1.5 flex items-center justify-between font-mono tabular-nums">
+                          <span className="text-slate-600 dark:text-slate-400">Tháng {h.thang}/{h.nam}</span>
+                          <span className="font-semibold text-slate-900 dark:text-slate-100">
+                            {hScore}đ ({getTrainingClassification(hScore)})
+                          </span>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -916,7 +977,7 @@ export const StudentOverviewDashboard: React.FC<StudentOverviewDashboardProps> =
                   <span>{myRetakes.length} môn đăng ký thi/học lại</span>
                 </span>
                 <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
-                  {myRetakes.reduce((s, r) => s + (r.phiDiem || 0), 0).toLocaleString('vi-VN')} đ
+                  {myRetakes.reduce((s, r) => s + (toFiniteNumber(r.phiDiem) ?? 0), 0).toLocaleString('vi-VN')} đ
                 </span>
               </div>
             ) : (

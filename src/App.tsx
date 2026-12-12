@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { User, SinhVien, Diem, RenLuyen, ThoiKhoaBieu, ThiLaiHocLai, UserRole, UserPermission, GpaSummary, MonHoc, HocKy, NamHoc } from './types';
 import { INITIAL_USERS } from './data/initialData';
 import { apiService, clearAuthToken, getAuthToken } from './services/apiService';
@@ -74,6 +74,9 @@ export default function App() {
     return null;
   });
 
+  // Track explicit user login during this mount to prevent a slow initial /api/auth/me 401 from wiping a fresh login
+  const hasManualLoginRef = useRef<boolean>(false);
+
   // Verify HttpOnly cookie session with server on initial load
   useEffect(() => {
     let active = true;
@@ -81,7 +84,7 @@ export default function App() {
       if (!active) return;
       if (res?.success && res.data) {
         setCurrentUser(res.data);
-      } else {
+      } else if (!hasManualLoginRef.current && !getAuthToken()) {
         clearAuthToken();
         setCurrentUser(null);
       }
@@ -93,14 +96,32 @@ export default function App() {
 
   // Restore current view on F5 / reload or direct URL route
   const [currentView, setCurrentView] = useState<string>(() => {
+    const validPersistedViews = new Set([
+      'dashboard',
+      'students',
+      'students-builder',
+      'students-quality',
+      'schedule',
+      'grades',
+      'training',
+      'subjects',
+      'retakes',
+      'retake',
+      'reports',
+      'admin',
+      'users',
+    ]);
     if (typeof window !== 'undefined' && window.location.pathname !== '/') {
-      return initialRoute.view;
+      return validPersistedViews.has(initialRoute.view) ? initialRoute.view : 'dashboard';
     }
     try {
       const savedView = localStorage.getItem('app_current_view');
-      return savedView || initialRoute.view || 'dashboard';
+      if (savedView && validPersistedViews.has(savedView)) {
+        return savedView;
+      }
+      return validPersistedViews.has(initialRoute.view) ? initialRoute.view : 'dashboard';
     } catch {
-      return initialRoute.view || 'dashboard';
+      return validPersistedViews.has(initialRoute.view) ? initialRoute.view : 'dashboard';
     }
   });
 
@@ -153,12 +174,16 @@ export default function App() {
 
   // Persist Current User
   useEffect(() => {
-    if (currentUser) {
-      localStorage.setItem('app_current_user', JSON.stringify(currentUser));
-      localStorage.setItem('app_last_activity_time', String(Date.now()));
-    } else {
-      localStorage.removeItem('app_current_user');
-      localStorage.removeItem('app_last_activity_time');
+    try {
+      if (currentUser) {
+        localStorage.setItem('app_current_user', JSON.stringify(currentUser));
+        localStorage.setItem('app_last_activity_time', String(Date.now()));
+      } else {
+        localStorage.removeItem('app_current_user');
+        localStorage.removeItem('app_last_activity_time');
+      }
+    } catch {
+      // ignore storage quota/privacy mode errors
     }
   }, [currentUser]);
 
@@ -231,7 +256,11 @@ export default function App() {
     const TEN_MINUTES_MS = 10 * 60 * 1000;
 
     const updateActivity = () => {
-      localStorage.setItem('app_last_activity_time', String(Date.now()));
+      try {
+        localStorage.setItem('app_last_activity_time', String(Date.now()));
+      } catch {
+        // ignore storage errors
+      }
     };
 
     // User interaction events to reset the inactivity timer
@@ -242,16 +271,26 @@ export default function App() {
 
     // Check every 10 seconds if 10 minutes of inactivity has passed
     const intervalId = setInterval(() => {
-      const savedActivityStr = localStorage.getItem('app_last_activity_time');
+      let savedActivityStr: string | null = null;
+      try {
+        savedActivityStr = localStorage.getItem('app_last_activity_time');
+      } catch {
+        savedActivityStr = null;
+      }
       if (savedActivityStr) {
         const lastActivity = parseInt(savedActivityStr, 10);
         const diff = Date.now() - lastActivity;
         if (diff >= TEN_MINUTES_MS) {
+          hasManualLoginRef.current = false;
           clientSyncService.disconnect();
           void apiService.logout();
           setCurrentUser(null);
-          localStorage.removeItem('app_current_user');
-          localStorage.removeItem('app_last_activity_time');
+          try {
+            localStorage.removeItem('app_current_user');
+            localStorage.removeItem('app_last_activity_time');
+          } catch {
+            // ignore storage errors
+          }
           showToast('Phiên làm việc đã hết hạn sau 10 phút không thao tác. Vui lòng đăng nhập lại.');
         }
       }
@@ -271,11 +310,16 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    hasManualLoginRef.current = false;
     clientSyncService.disconnect();
     void apiService.logout();
     setCurrentUser(null);
-    localStorage.removeItem('app_current_user');
-    localStorage.removeItem('app_last_activity_time');
+    try {
+      localStorage.removeItem('app_current_user');
+      localStorage.removeItem('app_last_activity_time');
+    } catch {
+      // ignore storage errors
+    }
     showToast('Đã đăng xuất tài khoản');
   };
 
@@ -434,16 +478,22 @@ export default function App() {
         apiService.getAcademicYears(),
       ]);
 
-      if (resSub.success) setSubjects(resSub.data);
-      if (resSv.success) setStudents(resSv.data);
-      if (resDiem.success) setGrades(resDiem.data);
-      if (resRL.success) setTrainingPoints(resRL.data);
-      if (resTkb.success) setSchedule(resTkb.data);
-      if (resTl.success) setRetakes(resTl.data);
-      if (resSemesters.success) setSemesters(resSemesters.data);
-      if (resAcademicYears.success) setAcademicYears(resAcademicYears.data);
+      if (resSub.success) setSubjects(Array.isArray(resSub.data) ? resSub.data : []);
+      if (resSv.success) setStudents(Array.isArray(resSv.data) ? resSv.data : []);
+      if (resDiem.success) setGrades(Array.isArray(resDiem.data) ? resDiem.data : []);
+      if (resRL.success) setTrainingPoints(Array.isArray(resRL.data) ? resRL.data : []);
+      if (resTkb.success) setSchedule(Array.isArray(resTkb.data) ? resTkb.data : []);
+      if (resTl.success) setRetakes(Array.isArray(resTl.data) ? resTl.data : []);
+      if (resSemesters.success) setSemesters(Array.isArray(resSemesters.data) ? resSemesters.data : []);
+      if (resAcademicYears.success) setAcademicYears(Array.isArray(resAcademicYears.data) ? resAcademicYears.data : []);
       if (resSemesters.success || resAcademicYears.success) {
-        setActiveSemester(getAcademicPeriod(new Date(), resSemesters.data || [], resAcademicYears.data || []).code);
+        setActiveSemester(
+          getAcademicPeriod(
+            new Date(),
+            Array.isArray(resSemesters.data) ? resSemesters.data : [],
+            Array.isArray(resAcademicYears.data) ? resAcademicYears.data : []
+          ).code
+        );
       }
 
       if (!resSub.success && !resSv.success && !resDiem.success && !resTkb.success) {
@@ -908,14 +958,71 @@ export default function App() {
     }
   };
 
-  const currentStudentCode = currentUser?.studentCode || currentUser?.username;
+  const currentStudentCode = (currentUser?.studentCode || currentUser?.username || '').trim();
+  const normalizedStudentCode = currentStudentCode.toLowerCase();
   const isStudentRole = currentUser?.role === 'STUDENT';
+
+  const currentStudentObj = useMemo(() => {
+    if (!isStudentRole || !normalizedStudentCode) return null;
+    return students.find((s) => (s?.maSV || '').trim().toLowerCase() === normalizedStudentCode) || null;
+  }, [isStudentRole, normalizedStudentCode, students]);
+
+  const studentClass = currentStudentObj?.lop?.trim();
+
+  // Scope student view strictly to SELF (matches hardened backend /api/students)
+  const filteredStudents = useMemo(() => {
+    if (!isStudentRole) return students;
+    if (!normalizedStudentCode) return [];
+    return students.filter((s) => (s?.maSV || '').trim().toLowerCase() === normalizedStudentCode);
+  }, [isStudentRole, normalizedStudentCode, students]);
+
+  const classStudentCodes = useMemo(
+    () => new Set(filteredStudents.map((s) => (s?.maSV || '').trim().toLowerCase()).filter(Boolean)),
+    [filteredStudents]
+  );
+
+  const filteredGrades = useMemo(() => {
+    if (!isStudentRole) return grades;
+    if (normalizedStudentCode) {
+      return grades.filter((g) => (g?.maSV || '').trim().toLowerCase() === normalizedStudentCode);
+    }
+    return grades.filter((g) => classStudentCodes.has((g?.maSV || '').trim().toLowerCase()));
+  }, [isStudentRole, normalizedStudentCode, grades, classStudentCodes]);
+
+  const filteredTrainingPoints = useMemo(() => {
+    if (!isStudentRole) return trainingPoints;
+    if (normalizedStudentCode) {
+      return trainingPoints.filter((r) => (r?.maSV || '').trim().toLowerCase() === normalizedStudentCode);
+    }
+    return trainingPoints.filter((r) => classStudentCodes.has((r?.maSV || '').trim().toLowerCase()));
+  }, [isStudentRole, normalizedStudentCode, trainingPoints, classStudentCodes]);
+
+  const filteredSchedule = useMemo(() => {
+    if (!isStudentRole) return schedule;
+    const normalizedStudentClass = (studentClass || '').toLowerCase();
+    return schedule.filter((s) => {
+      const matchesMaSV = Boolean(
+        normalizedStudentCode && (s?.maSV || '').trim().toLowerCase() === normalizedStudentCode
+      );
+      const scheduleLop = (s?.lop || '').trim().toLowerCase();
+      const matchesLop = Boolean(
+        scheduleLop && normalizedStudentClass && scheduleLop === normalizedStudentClass
+      );
+      return matchesMaSV || matchesLop;
+    });
+  }, [isStudentRole, normalizedStudentCode, studentClass, schedule]);
+
+  const filteredRetakes = useMemo(() => {
+    if (!isStudentRole || !normalizedStudentCode) return retakes;
+    return retakes.filter((r) => (r?.maSV || '').trim().toLowerCase() === normalizedStudentCode);
+  }, [isStudentRole, normalizedStudentCode, retakes]);
 
   // MANDATORY AUTHENTICATION GATEKEEPER
   if (!currentUser) {
     return (
       <LoginScreen
         onLoginSuccess={(user) => {
+          hasManualLoginRef.current = true;
           setCurrentUser(user);
           setCurrentView('dashboard');
           setAdminSubTab('admin-overview');
@@ -935,49 +1042,10 @@ export default function App() {
     );
   }
 
-  const currentStudentObj = isStudentRole && currentStudentCode
-    ? students.find((s) => s.maSV.toLowerCase() === currentStudentCode.toLowerCase())
-    : null;
-  const studentClass = currentStudentObj?.lop?.trim();
-
-  // Scope student view strictly to SELF (matches hardened backend /api/students)
-  const filteredStudents = isStudentRole
-    ? (currentStudentCode
-        ? students.filter((s) => s.maSV.toLowerCase() === currentStudentCode.toLowerCase())
-        : [])
-    : students;
-
-  const classStudentCodes = new Set(filteredStudents.map((s) => s.maSV.toLowerCase()));
-
-  const filteredGrades = isStudentRole
-    ? (currentStudentCode
-        ? grades.filter((g) => g.maSV.toLowerCase() === currentStudentCode.toLowerCase())
-        : grades.filter((g) => classStudentCodes.has(g.maSV.toLowerCase()))
-      )
-    : grades;
-
-  const filteredTrainingPoints = isStudentRole
-    ? (currentStudentCode
-        ? trainingPoints.filter((r) => r.maSV.toLowerCase() === currentStudentCode.toLowerCase())
-        : trainingPoints.filter((r) => classStudentCodes.has(r.maSV.toLowerCase()))
-      )
-    : trainingPoints;
-
-  const filteredSchedule = isStudentRole
-    ? schedule.filter((s) => {
-        const studentMaSV = currentStudentCode?.toLowerCase();
-        const matchesMaSV = Boolean(studentMaSV && s.maSV && s.maSV.toLowerCase() === studentMaSV);
-        const scheduleLop = s.lop?.trim().toLowerCase();
-        const matchesLop = Boolean(
-          scheduleLop && studentClass && scheduleLop === studentClass.toLowerCase()
-        );
-        return matchesMaSV || matchesLop;
-      })
-    : schedule;
-
-  const filteredRetakes = isStudentRole && currentStudentCode
-    ? retakes.filter((r) => r.maSV.toLowerCase() === currentStudentCode.toLowerCase())
-    : retakes;
+  const effectiveView =
+    currentView === 'student-detail' && !selectedFullProfile
+      ? 'dashboard'
+      : currentView || 'dashboard';
 
   return (
     <div className="h-screen flex flex-col overflow-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-sans antialiased">
@@ -1126,7 +1194,20 @@ export default function App() {
                   transition={{ duration: 0.22, ease: 'easeOut' }}
                   className="w-full"
                 >
-                  {currentView === 'dashboard' && (
+                  {(effectiveView === 'dashboard' ||
+                    ![
+                      'reports',
+                      'subjects',
+                      'students',
+                      'students-builder',
+                      'students-quality',
+                      'student-detail',
+                      'grades',
+                      'training',
+                      'schedule',
+                      'retakes',
+                      'retake',
+                    ].includes(effectiveView)) && (
                     <ReportsModule
                       userRole={currentUser?.role || 'STUDENT'}
                       currentUser={currentUser}
@@ -1367,6 +1448,7 @@ export default function App() {
         isOpen={isLoginModalOpen}
         onClose={() => setIsLoginModalOpen(false)}
         onLoginSuccess={(user) => {
+          hasManualLoginRef.current = true;
           setCurrentUser(user);
           setCurrentView('dashboard');
           setAdminSubTab('admin-overview');

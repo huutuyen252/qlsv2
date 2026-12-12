@@ -73,7 +73,8 @@ export const Header: React.FC<HeaderProps> = ({
     try {
       const key = `read_noti_${currentUser?.id || currentUser?.username || 'guest'}`;
       const saved = localStorage.getItem(key);
-      return saved ? JSON.parse(saved) : [];
+      const parsed = saved ? JSON.parse(saved) : [];
+      return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
     } catch {
       return [];
     }
@@ -90,12 +91,12 @@ export const Header: React.FC<HeaderProps> = ({
   const notificationRef = useRef<HTMLDivElement>(null);
   const avatarInputRef = useRef<HTMLInputElement>(null);
 
+  const normalizedUserStudentCode = (currentUser?.studentCode || currentUser?.username || '').trim().toLowerCase();
   const matchedStudent =
-    currentUser?.role === 'STUDENT' && students
+    currentUser?.role === 'STUDENT' && Array.isArray(students) && normalizedUserStudentCode
       ? students.find(
-          (s) =>
-            s.maSV.toLowerCase() === (currentUser.studentCode || currentUser.username).toLowerCase()
-        )
+          (s) => (s?.maSV || '').trim().toLowerCase() === normalizedUserStudentCode
+        ) || null
       : null;
 
   const rawAvatarUrl = (currentUser?.avatar || matchedStudent?.avatar || '').trim();
@@ -114,8 +115,8 @@ export const Header: React.FC<HeaderProps> = ({
           apiService.getExamNotices(),
         ]);
         if (isMounted) {
-          if (resAtt?.success) setAttendanceList(resAtt.data || []);
-          if (resNotice?.success) setExamNotices(resNotice.data || []);
+          if (resAtt?.success) setAttendanceList(Array.isArray(resAtt.data) ? resAtt.data : []);
+          if (resNotice?.success) setExamNotices(Array.isArray(resNotice.data) ? resNotice.data : []);
         }
       } catch {
         // ignore background bell fetch errors
@@ -339,10 +340,11 @@ export const Header: React.FC<HeaderProps> = ({
         });
       }
       courseMap.forEach((c) => {
-        const totalPeriods = c.soTinChi * 15;
+        const safeCredits = Number(c.soTinChi) > 0 ? Number(c.soTinChi) : 3;
+        const totalPeriods = safeCredits * 15;
         const courseAtt = svAtt.filter((a) => a.maMH === c.maMH);
-        const missed = courseAtt.reduce((sum, curr) => sum + (curr.soTietNghi || 0), 0);
-        const pct = (missed / totalPeriods) * 100;
+        const missed = courseAtt.reduce((sum, curr) => sum + Number(curr.soTietNghi || 0), 0);
+        const pct = totalPeriods > 0 ? (missed / totalPeriods) * 100 : 0;
         if (pct >= 20) {
           list.push({
             id: `abs-danger-${c.maMH}`,
@@ -381,14 +383,15 @@ export const Header: React.FC<HeaderProps> = ({
         }
       });
       const svRetakes = (retakes || []).filter(
-        (r) => studentCode && r.maSV.toLowerCase() === studentCode.toLowerCase()
+        (r) => studentCode && (r?.maSV || '').trim().toLowerCase() === studentCode.trim().toLowerCase()
       );
       svRetakes.forEach((r) => {
+        const fee = Number(r.phiDiem || 0);
         list.push({
           id: `retake-${r.id}`,
           type: 'RETAKE',
           title: `Đơn ${r.loaiDangKy === 'THI_LAI' ? 'Thi lại' : 'Học lại'}: ${r.tenMH}`,
-          content: `Môn ${r.tenMH} (${r.maMH}) - Trạng thái: ${!r.phiDiem || r.phiDiem === 0 ? 'Chờ Admin/Phòng Đào tạo điền lệ phí' : `Lệ phí: ${r.phiDiem.toLocaleString()} VNĐ`}`,
+          content: `Môn ${r.tenMH} (${r.maMH}) - Trạng thái: ${!fee ? 'Chờ Admin/Phòng Đào tạo điền lệ phí' : `Lệ phí: ${fee.toLocaleString()} VNĐ`}`,
           time: `${r.hocKy || currentActiveSemCode}`,
           tag: 'THI LẠI',
         });

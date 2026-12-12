@@ -122,14 +122,17 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
   const myStudentCode = (currentStudentCode || '').trim().toLowerCase();
 
   // Active semester breakdown
-  const semesterSeparator = activeSemester.indexOf('-');
-  const currentActiveSemester = semesterSeparator >= 0 ? activeSemester.slice(0, semesterSeparator) : activeSemester;
-  const currentActiveYear = semesterSeparator >= 0 ? activeSemester.slice(semesterSeparator + 1) : '';
+  const safeActiveSemester = String(activeSemester || '');
+  const semesterSeparator = safeActiveSemester.indexOf('-');
+  const currentActiveSemester = semesterSeparator >= 0 ? safeActiveSemester.slice(0, semesterSeparator) : safeActiveSemester;
+  const currentActiveYear = semesterSeparator >= 0 ? safeActiveSemester.slice(semesterSeparator + 1) : '';
 
   // Core State
   const [loading, setLoading] = useState<boolean>(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
-  const [allGrades, setAllGrades] = useState<Diem[]>(grades);
+  const [allGrades, setAllGrades] = useState<Diem[]>(Array.isArray(grades) ? grades : []);
+  const gradesRef = useRef<Diem[]>(Array.isArray(grades) ? grades : []);
+  gradesRef.current = Array.isArray(grades) ? grades : [];
   const [attendanceList, setAttendanceList] = useState<DiemDanh[]>([]);
   const [examNotices, setExamNotices] = useState<ThongBaoKiemTra[]>([]);
   const [lastUpdatedLabel, setLastUpdatedLabel] = useState<string>(() =>
@@ -193,19 +196,27 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
     return () => window.removeEventListener('keydown', handleKey);
   }, [drilldownStudent]);
 
+  // Keep allGrades synced when parent grades prop updates without re-triggering network loading loops
+  useEffect(() => {
+    if (Array.isArray(grades) && grades.length > 0) {
+      setAllGrades(grades);
+    }
+  }, [grades]);
+
   // Initial Data Fetching
   const fetchData = async () => {
     setLoading(true);
     setFetchError(null);
     try {
+      const currentGradesProp = gradesRef.current;
       const [resAtt, resGrades, resNotices] = await Promise.all([
         apiService.getAttendance(),
-        grades.length > 0 ? Promise.resolve({ success: true, data: grades }) : apiService.getGrades(),
+        currentGradesProp.length > 0 ? Promise.resolve({ success: true, data: currentGradesProp }) : apiService.getGrades(),
         apiService.getExamNotices().catch(() => ({ success: false, data: [] as ThongBaoKiemTra[] })),
       ]);
-      if (resAtt?.success && resAtt.data) setAttendanceList(resAtt.data);
-      if (resNotices?.success && resNotices.data) setExamNotices(resNotices.data);
-      if (resGrades?.success && resGrades.data) {
+      if (resAtt?.success && Array.isArray(resAtt.data)) setAttendanceList(resAtt.data);
+      if (resNotices?.success && Array.isArray(resNotices.data)) setExamNotices(resNotices.data);
+      if (resGrades?.success && Array.isArray(resGrades.data)) {
         setAllGrades(resGrades.data);
       } else if (!resGrades?.success) {
         const errMsg =
@@ -251,7 +262,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
       window.removeEventListener('attendance-updated', handleUpdate);
       window.removeEventListener('exam-notices-updated', handleUpdate);
     };
-  }, [grades, activeSemester]);
+  }, [safeActiveSemester, currentUser?.id]);
 
   // Dynamic Faculties (always includes the 2 specialized faculties)
   const uniqueFaculties = useMemo(() => {
@@ -312,14 +323,14 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
   // =========================================================================
   const currentStudentObj = useMemo(() => {
     if (!isStudent || !myStudentCode) return null;
-    return (students || []).find((s) => s.maSV.toLowerCase() === myStudentCode);
+    return (students || []).find((s) => (s?.maSV || '').trim().toLowerCase() === myStudentCode) || null;
   }, [isStudent, myStudentCode, students]);
 
   // Student's grades in active semester
   const studentActiveSemesterGrades = useMemo(() => {
     if (!isStudent || !myStudentCode) return [];
     return (allGrades || []).filter((g) => {
-      if (g.maSV.toLowerCase() !== myStudentCode) return false;
+      if ((g?.maSV || '').trim().toLowerCase() !== myStudentCode) return false;
       if (currentActiveSemester && g.hocKy) {
         return g.hocKy === currentActiveSemester || g.hocKy.includes(currentActiveSemester);
       }
@@ -539,25 +550,28 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
 
   // Scope filter students
   const filteredStudents = useMemo(() => {
+    if (isStudent) return [];
     return (students || []).filter((s) => {
       if (filterFaculty !== 'ALL' && s.khoa !== filterFaculty) return false;
       if (selectedClassFilter !== 'ALL' && s.lop !== selectedClassFilter) return false;
       return true;
     });
-  }, [students, filterFaculty, selectedClassFilter]);
+  }, [isStudent, students, filterFaculty, selectedClassFilter]);
 
   const filteredStudentIds = useMemo(() => {
-    return new Set(filteredStudents.map((s) => s.maSV.toLowerCase()));
-  }, [filteredStudents]);
+    if (isStudent) return new Set<string>();
+    return new Set(filteredStudents.map((s) => (s?.maSV || '').trim().toLowerCase()).filter(Boolean));
+  }, [isStudent, filteredStudents]);
 
   // Scope filter grades
   const filteredGrades = useMemo(() => {
+    if (isStudent) return [];
     return (allGrades || []).filter((g) => {
-      if (!filteredStudentIds.has(g.maSV.toLowerCase())) return false;
+      if (!filteredStudentIds.has((g?.maSV || '').trim().toLowerCase())) return false;
       if (filterSemester !== 'ALL' && g.hocKy && g.hocKy !== filterSemester) return false;
       return true;
     });
-  }, [allGrades, filteredStudentIds, filterSemester]);
+  }, [isStudent, allGrades, filteredStudentIds, filterSemester]);
 
   // Academic Overview KPIs (100% real math, no mock)
   const adminAcademicKPIs = useMemo(() => {
@@ -612,18 +626,21 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
       attentionReason: string;
     }> = [];
 
+    if (isStudent) return list;
+
     filteredStudents.forEach((st) => {
-      const stCode = st.maSV.toLowerCase();
-      const stGrades = (allGrades || []).filter((g) => g.maSV.toLowerCase() === stCode);
+      const stCode = (st?.maSV || '').trim().toLowerCase();
+      if (!stCode) return;
+      const stGrades = (allGrades || []).filter((g) => (g?.maSV || '').trim().toLowerCase() === stCode);
       const failedCount = stGrades.filter(
         (g) => g.trangThai === 'FAILED' || (typeof g.diemTongKet10 === 'number' && g.diemTongKet10 < 4.0)
       ).length;
 
-      const stAtt = (attendanceList || []).filter((a) => a.maSV?.toLowerCase() === stCode);
+      const stAtt = (attendanceList || []).filter((a) => (a?.maSV || '').trim().toLowerCase() === stCode);
       const missedPeriods = stAtt.reduce((sum, a) => sum + (a.soTietNghi || 0), 0);
       const hasAbsenceDanger = missedPeriods >= 9; // ~15-20% of typical course
 
-      const stRL = (trainingPoints || []).filter((r) => r.maSV && r.maSV.toLowerCase() === stCode);
+      const stRL = (trainingPoints || []).filter((r) => (r?.maSV || '').trim().toLowerCase() === stCode);
       const recentRL = stRL.length > 0 ? stRL[stRL.length - 1].diemRL : null;
       const isLowRL = recentRL !== null && recentRL < 50;
 
@@ -648,7 +665,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
     });
 
     return list;
-  }, [filteredStudents, allGrades, attendanceList, trainingPoints]);
+  }, [isStudent, filteredStudents, allGrades, attendanceList, trainingPoints]);
 
   // Current Month Training Overview for Admin
   const adminTrainingOverview = useMemo(() => {
@@ -700,6 +717,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
 
   // Class Results Table & Drill-Down Metric Items
   const classMetricList: ClassMetricItem[] = useMemo(() => {
+    if (isStudent) return [];
     const classMap = new Map<string, SinhVien[]>();
     (students || []).forEach((s) => {
       if (s.lop) {
@@ -709,23 +727,23 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
     });
 
     return Array.from(classMap.entries()).map(([maLop, classStList]) => {
-      const studentIds = new Set(classStList.map((s) => s.maSV.toLowerCase()));
-      const classGrades = (allGrades || []).filter((g) => studentIds.has(g.maSV.toLowerCase()));
+      const studentIds = new Set(classStList.map((s) => (s?.maSV || '').trim().toLowerCase()).filter(Boolean));
+      const classGrades = (allGrades || []).filter((g) => studentIds.has((g?.maSV || '').trim().toLowerCase()));
 
       let diemTBHocTap = 0;
       let tyLeQuaMon = 0;
       if (classGrades.length > 0) {
-        const sum10 = classGrades.reduce((sum, g) => sum + (g.diemTongKet10 || 0), 0);
+        const sum10 = classGrades.reduce((sum, g) => sum + Number(g.diemTongKet10 || 0), 0);
         diemTBHocTap = Math.round((sum10 / classGrades.length) * 100) / 100;
-        const passedCount = classGrades.filter((g) => g.trangThai === 'PASSED' || (g.diemTongKet10 || 0) >= 4.0).length;
+        const passedCount = classGrades.filter((g) => g.trangThai === 'PASSED' || Number(g.diemTongKet10 || 0) >= 4.0).length;
         tyLeQuaMon = Math.round((passedCount / classGrades.length) * 1000) / 10;
       }
 
       // Training Points average for class
-      const classRL = (trainingPoints || []).filter((r) => r.maSV && studentIds.has(r.maSV.toLowerCase()));
+      const classRL = (trainingPoints || []).filter((r) => studentIds.has((r?.maSV || '').trim().toLowerCase()));
       let diemRLLopTB = 0;
       if (classRL.length > 0) {
-        const sumRL = classRL.reduce((sum, r) => sum + (r.diemRL || 0), 0);
+        const sumRL = classRL.reduce((sum, r) => sum + Number(r.diemRL || 0), 0);
         diemRLLopTB = Math.round(sumRL / classRL.length);
       }
 
@@ -744,7 +762,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
         soSVCandChuY: attentionCount,
       };
     });
-  }, [students, allGrades, trainingPoints, attentionStudentsList]);
+  }, [isStudent, students, allGrades, trainingPoints, attentionStudentsList]);
 
   // Selected class for drilldown
   const drilldownClassObj = useMemo(() => {
@@ -760,7 +778,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
       .filter((s) => {
         if (!searchStudentQuery.trim()) return true;
         const q = searchStudentQuery.toLowerCase();
-        return s.maSV.toLowerCase().includes(q) || s.hoTen.toLowerCase().includes(q);
+        return (s?.maSV || '').toLowerCase().includes(q) || (s?.hoTen || '').toLowerCase().includes(q);
       });
   }, [drilldownClassCode, students, searchStudentQuery]);
 
@@ -769,16 +787,18 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
   // =========================================================================
 
   const reportFilteredStudents = useMemo(() => {
+    if (isStudent) return [];
     return (students || []).filter((s) => {
       if (reportScopeFaculty !== 'ALL' && s.khoa !== reportScopeFaculty) return false;
       if (reportScopeClass !== 'ALL' && s.lop !== reportScopeClass) return false;
       return true;
     });
-  }, [students, reportScopeFaculty, reportScopeClass]);
+  }, [isStudent, students, reportScopeFaculty, reportScopeClass]);
 
   const reportStudentIds = useMemo(() => {
-    return new Set(reportFilteredStudents.map((s) => s.maSV.toLowerCase()));
-  }, [reportFilteredStudents]);
+    if (isStudent) return new Set<string>();
+    return new Set(reportFilteredStudents.map((s) => (s?.maSV || '').trim().toLowerCase()).filter(Boolean));
+  }, [isStudent, reportFilteredStudents]);
 
   // Export to Excel function using real data only
   const handleExportExcel = () => {
@@ -914,12 +934,14 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
   };
 
   const reportAttentionRows = useMemo(() => {
-    return attentionStudentsList.filter((a) => reportStudentIds.has(a.maSV.toLowerCase()));
-  }, [attentionStudentsList, reportStudentIds]);
+    if (isStudent) return [];
+    return attentionStudentsList.filter((a) => reportStudentIds.has((a?.maSV || '').trim().toLowerCase()));
+  }, [isStudent, attentionStudentsList, reportStudentIds]);
 
   const reportRetakeRows = useMemo(() => {
-    return (retakes || []).filter((r) => reportStudentIds.has(r.maSV.toLowerCase()));
-  }, [retakes, reportStudentIds]);
+    if (isStudent) return [];
+    return (retakes || []).filter((r) => reportStudentIds.has((r?.maSV || '').trim().toLowerCase()));
+  }, [isStudent, retakes, reportStudentIds]);
 
   const defaultMonthValue = String(new Date().getMonth() + 1);
   const hasActiveReportFilters =

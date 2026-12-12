@@ -19,9 +19,9 @@ export function getAcademicPeriod(
   });
 
   if (configured) {
-    const semester = configured.hocKyID.toUpperCase().includes('2') ? 'HK2' : 'HK1';
+    const semester = String(configured.hocKyID || '').toUpperCase().includes('2') ? 'HK2' : 'HK1';
     const academicYear = configuredYears.find((year) => year.namHocID === configured.namHocID)?.tenNamHoc
-      || configured.namHocID.replace(/^NH/i, '')
+      || String(configured.namHocID || '').replace(/^NH/i, '')
       || `${date.getFullYear()}-${date.getFullYear() + 1}`;
     return { semester, academicYear, code: `${semester}-${academicYear}` };
   }

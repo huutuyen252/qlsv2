@@ -144,16 +144,29 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
   const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
-  try {
-    await seedInitialDataIfNeeded();
-    await initTrainingEnginePersistence();
-    await ensureProfileExpansionSchema();
-    await dataSyncService.reconcileAllModules('SERVER_BOOT');
-  } catch (err: any) {
-    if (isProductionStrictDbMode()) {
-      throw err;
+  const MAX_BOOT_DB_ATTEMPTS = 3;
+  for (let attempt = 1; attempt <= MAX_BOOT_DB_ATTEMPTS; attempt++) {
+    try {
+      await seedInitialDataIfNeeded();
+      await initTrainingEnginePersistence();
+      await ensureProfileExpansionSchema();
+      await dataSyncService.reconcileAllModules('SERVER_BOOT');
+      break;
+    } catch (err: any) {
+      if (isProductionStrictDbMode()) {
+        if (attempt < MAX_BOOT_DB_ATTEMPTS && isServiceUnavailableError(err)) {
+          const delayMs = attempt * 2000;
+          console.warn(
+            `[Server] PostgreSQL boot initialization attempt ${attempt}/${MAX_BOOT_DB_ATTEMPTS} timed out/unavailable; retrying in ${delayMs}ms...`
+          );
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          continue;
+        }
+        throw err;
+      }
+      console.warn('[DB] Seeding/expansion/reconcile skipped:', err?.message);
+      break;
     }
-    console.warn('[DB] Seeding/expansion/reconcile skipped:', err?.message);
   }
   app.use(express.json({ limit: '10mb' }));
   app.use(express.urlencoded({ extended: true, limit: '10mb' }));

@@ -235,6 +235,11 @@ export const createPool = (): pg.Pool | null => {
       const ca = resolveSslCa();
       const poolMaxRaw = Number(process.env.SQL_POOL_MAX || 20);
       const maxConnections = Number.isInteger(poolMaxRaw) && poolMaxRaw >= 2 && poolMaxRaw <= 100 ? poolMaxRaw : 20;
+      const connectTimeoutRaw = Number(process.env.SQL_CONNECT_TIMEOUT_MS || 30000);
+      const connectionTimeoutMillis =
+        Number.isFinite(connectTimeoutRaw) && connectTimeoutRaw >= 5000 && connectTimeoutRaw <= 60000
+          ? Math.round(connectTimeoutRaw)
+          : 30000;
 
       const sslConfig: pg.ConnectionConfig['ssl'] = transport.sslRequested
         ? {
@@ -247,8 +252,8 @@ export const createPool = (): pg.Pool | null => {
         ? {
             connectionString: dbUrl,
             max: maxConnections,
-            idleTimeoutMillis: 10000,
-            connectionTimeoutMillis: 10000,
+            idleTimeoutMillis: 30000,
+            connectionTimeoutMillis,
             keepAlive: true,
             keepAliveInitialDelayMillis: 10000,
             ssl: sslConfig,
@@ -260,8 +265,8 @@ export const createPool = (): pg.Pool | null => {
             database: process.env.SQL_DB_NAME,
             port: process.env.SQL_PORT ? Number(process.env.SQL_PORT) : 5432,
             max: maxConnections,
-            idleTimeoutMillis: 10000,
-            connectionTimeoutMillis: 10000,
+            idleTimeoutMillis: 30000,
+            connectionTimeoutMillis,
             keepAlive: true,
             keepAliveInitialDelayMillis: 10000,
             ssl: sslConfig,
