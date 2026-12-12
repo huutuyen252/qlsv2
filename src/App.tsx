@@ -43,6 +43,43 @@ import { parseRouteFromPath, getRouteMeta, updateBrowserUrl } from './utils/navi
 import { normalizeClassName } from './utils/classHelper';
 import { motion, AnimatePresence } from 'motion/react';
 
+function persistCurrentUserSafely(user: User | null): void {
+  try {
+    if (!user) {
+      localStorage.removeItem('app_current_user');
+      localStorage.removeItem('app_last_activity_time');
+      return;
+    }
+    const avatarVal = typeof user.avatar === 'string' ? user.avatar : undefined;
+    const safeUser: User =
+      avatarVal && (avatarVal.length > 4096 || avatarVal.startsWith('data:'))
+        ? { ...user, avatar: undefined }
+        : user;
+    localStorage.setItem('app_current_user', JSON.stringify(safeUser));
+    localStorage.setItem('app_last_activity_time', String(Date.now()));
+  } catch {
+    try {
+      localStorage.removeItem('app_current_user');
+      if (user) {
+        localStorage.setItem(
+          'app_current_user',
+          JSON.stringify({
+            id: user.id,
+            username: user.username,
+            fullName: user.fullName,
+            role: user.role,
+            studentCode: user.studentCode,
+            status: user.status,
+          })
+        );
+        localStorage.setItem('app_last_activity_time', String(Date.now()));
+      }
+    } catch {
+      // ignore storage quota/privacy mode errors
+    }
+  }
+}
+
 export default function App() {
   // Initial route resolution from window.location.pathname
   const initialRoute = typeof window !== 'undefined' ? parseRouteFromPath(window.location.pathname) : { view: 'dashboard' };
@@ -172,19 +209,9 @@ export default function App() {
     }
   }, [currentUser?.id]);
 
-  // Persist Current User
+  // Persist Current User (strips large inline avatars to avoid localStorage QuotaExceededError)
   useEffect(() => {
-    try {
-      if (currentUser) {
-        localStorage.setItem('app_current_user', JSON.stringify(currentUser));
-        localStorage.setItem('app_last_activity_time', String(Date.now()));
-      } else {
-        localStorage.removeItem('app_current_user');
-        localStorage.removeItem('app_last_activity_time');
-      }
-    } catch {
-      // ignore storage quota/privacy mode errors
-    }
+    persistCurrentUserSafely(currentUser);
   }, [currentUser]);
 
   // Handle navigation across all modules and update browser address bar
@@ -356,9 +383,7 @@ export default function App() {
             ...(patch.khoa !== undefined ? { faculty: patch.khoa } : {}),
             ...(patch.avatar !== undefined ? { avatar: patch.avatar } : {}),
           };
-          try {
-            localStorage.setItem('app_current_user', JSON.stringify(nextUser));
-          } catch {}
+          persistCurrentUserSafely(nextUser);
           return nextUser;
         });
       } else if (event.type === 'entity.student.deleted') {
@@ -394,9 +419,7 @@ export default function App() {
             ...(event.patch.role !== undefined ? { role: event.patch.role as User['role'] } : {}),
             ...(event.patch.status !== undefined ? { status: event.patch.status as User['status'] } : {}),
           };
-          try {
-            localStorage.setItem('app_current_user', JSON.stringify(nextUser));
-          } catch {}
+          persistCurrentUserSafely(nextUser);
           return nextUser;
         });
       } else if (event.type === 'entity.subject.synced') {
@@ -590,9 +613,7 @@ export default function App() {
       if (currentUser && (currentUser.id === id || currentUser.username === id)) {
         const updated = res.data ? res.data : { ...currentUser, ...userData };
         setCurrentUser(updated);
-        try {
-          localStorage.setItem('app_current_user', JSON.stringify(updated));
-        } catch {}
+        persistCurrentUserSafely(updated);
       }
       loadAllData();
     }
