@@ -1,4 +1,4 @@
-import { User, SinhVien, Diem, RenLuyen, ThoiKhoaBieu, ThiLaiHocLai, GpaSummary, HocKy, NamHoc, Lop, DiemDanh, ThongBaoKiemTra, MonHoc, NghiLe } from '../types';
+import { User, CreateUserPayload, UpdateUserPayload, SinhVien, Diem, RenLuyen, ThoiKhoaBieu, ThiLaiHocLai, GpaSummary, HocKy, NamHoc, Lop, DiemDanh, ThongBaoKiemTra, MonHoc, NghiLe } from '../types';
 const API_BASE = '/api';
 
 // In-memory only auth & CSRF tokens (zero auth tokens stored in localStorage/sessionStorage)
@@ -139,21 +139,22 @@ export const apiService = {
       return { success: false, data: [] };
     }
   },
-  async revealUserPasswords(
-    userIds?: string[]
-  ): Promise<{ success: boolean; data: Record<string, string>; message?: string }> {
+  async resetUserPassword(
+    id: string,
+    newPassword?: string
+  ): Promise<{ success: boolean; message: string; data?: User; temporaryPassword?: string; oneTimeDisplay?: boolean }> {
     try {
-      const res = await authFetch(`${API_BASE}/users/reveal-passwords`, {
+      const res = await authFetch(`${API_BASE}/users/${id}/reset-password`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(userIds && userIds.length > 0 ? { userIds } : {}),
+        body: JSON.stringify(newPassword ? { newPassword } : {}),
       });
       return await res.json();
     } catch {
-      return { success: false, data: {}, message: 'Không thể tải mật khẩu người dùng từ máy chủ' };
+      return { success: false, message: 'Không thể đặt lại mật khẩu người dùng' };
     }
   },
-  async createUser(userData: Partial<User>): Promise<{ success: boolean; message: string; data?: User }> {
+  async createUser(userData: CreateUserPayload): Promise<{ success: boolean; message: string; data?: User; temporaryPassword?: string; oneTimeDisplay?: boolean }> {
     try {
       const res = await authFetch(`${API_BASE}/users`, {
         method: 'POST',
@@ -165,7 +166,7 @@ export const apiService = {
       return { success: false, message: 'Không thể tạo tài khoản người dùng' };
     }
   },
-  async updateUser(id: string, userData: Partial<User>): Promise<{ success: boolean; message: string; data?: User }> {
+  async updateUser(id: string, userData: UpdateUserPayload): Promise<{ success: boolean; message: string; data?: User }> {
     try {
       const res = await authFetch(`${API_BASE}/users/${id}`, {
         method: 'PUT',

@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { User, UserRole, ThoiKhoaBieu, ThiLaiHocLai, SinhVien, MonHoc, DiemDanh, ThongBaoKiemTra } from '../types';
+import { User, UpdateUserPayload, UserRole, ThoiKhoaBieu, ThiLaiHocLai, SinhVien, MonHoc, DiemDanh, ThongBaoKiemTra } from '../types';
 import { apiService } from '../services/apiService';
 import { getAcademicPeriod } from '../utils/academicCalendar';
 import { useTheme } from '../context/ThemeContext';
@@ -34,7 +34,7 @@ interface HeaderProps {
   activeSemester: string;
   onChangeSemester: (sem: string) => void;
   onSwitchView: (view: string) => void;
-  onUpdateUser?: (id: string, userData: Partial<User>) => Promise<{ success: boolean; message: string; data?: User }>;
+  onUpdateUser?: (id: string, userData: UpdateUserPayload) => Promise<{ success: boolean; message: string; data?: User }>;
   showToast?: (msg: string) => void;
   schedule?: ThoiKhoaBieu[];
   retakes?: ThiLaiHocLai[];
@@ -237,8 +237,8 @@ export const Header: React.FC<HeaderProps> = ({
       setErrorMsg('Vui lòng nhập mật khẩu cũ!');
       return;
     }
-    if (!newPassword.trim() || newPassword.trim().length < 4) {
-      setErrorMsg('Mật khẩu mới phải có ít nhất 4 ký tự!');
+    if (!newPassword.trim() || newPassword.trim().length < 8) {
+      setErrorMsg('Mật khẩu mới phải có ít nhất 8 ký tự!');
       return;
     }
     if (newPassword.trim() !== confirmPassword.trim()) {
@@ -251,7 +251,7 @@ export const Header: React.FC<HeaderProps> = ({
         const res = await onUpdateUser(currentUser.id, {
           currentPassword: oldPassword.trim(),
           password: newPassword.trim(),
-        } as Partial<User>);
+        });
         if (res.success) {
           if (showToast) showToast('Đổi mật khẩu thành công!');
           setIsChangePasswordModalOpen(false);

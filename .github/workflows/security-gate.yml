@@ -1,0 +1,96 @@
+name: Security Remediation Gate
+
+on:
+  push:
+    branches: [main, master, develop, staging]
+  pull_request:
+
+jobs:
+  security-gate:
+    name: Zero-Plaintext & Artifact Security Gate
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Static Source Security Gate (Zero Plaintext & Legacy Credentials)
+        run: |
+          set -euo pipefail
+
+          echo "Checking for forbidden reveal/seed/default credential patterns in source..."
+          if grep -rnIE 'resolvePlainPassword|revealUserPasswords|reveal-passwords|INITIAL_USERS|admin123|gv123|'\''123456'\''|"123456"' src server.ts vite.config.ts; then
+            echo "FAIL: Forbidden legacy credential or reveal-password symbol detected in source!"
+            exit 1
+          fi
+
+          echo "Checking for unauthorized plainPassword / plain_password references in source..."
+          # Only src/db/schema.ts (Stage 1/2 read-only column mapping before Stage 5 DROP COLUMN)
+          # and src/utils/safeUserDto.ts (explicit rejection guard) may mention these identifiers.
+          if grep -rnIE 'plainPassword|plain_password' src server.ts \
+            --exclude='schema.ts' \
+            --exclude='safeUserDto.ts'; then
+            echo "FAIL: Unauthorized plainPassword/plain_password reference detected in source!"
+            exit 1
+          fi
+
+          echo "Checking that UserManagementModule does not use Math.random()..."
+          if grep -n 'Math\.random' src/components/admin/UserManagementModule.tsx; then
+            echo "FAIL: Non-CSPRNG Math.random() detected in UserManagementModule.tsx!"
+            exit 1
+          fi
+
+      - name: TypeScript Typecheck
+        run: npm run lint
+
+      - name: Build Isolated Client & Server Bundles
+        run: npm run build
+
+      - name: Production Artifact Security Gate (SEC-02, SEC-06, SEC-11)
+        run: |
+          set -euo pipefail
+
+          echo "Verifying separated dist/client and dist/server/server.cjs..."
+          test -d dist/client
+          test -f dist/server/server.cjs
+
+          echo "Verifying zero .map files or server bundles in public dist/client..."
+          if find dist -name '*.map' | grep -q .; then
+            echo "FAIL: Source map file detected in dist/!"
+            find dist -name '*.map'
+            exit 1
+          fi
+
+          if find dist/client -name 'server.cjs*' | grep -q .; then
+            echo "FAIL: Server bundle detected inside public dist/client!"
+            exit 1
+          fi
+
+          if grep -rn 'sourceMappingURL' dist/client dist/server; then
+            echo "FAIL: sourceMappingURL reference detected in build artifacts!"
+            exit 1
+          fi
+
+          echo "Verifying public/assets/aistudio is excluded from dist/client (SEC-11)..."
+          if [ -e dist/client/assets/aistudio ]; then
+            echo "FAIL: dist/client/assets/aistudio must not exist in production build!"
+            exit 1
+          fi
+
+          echo "Scanning built client bundle for forbidden plaintext/seed identifiers..."
+          if grep -rnIE 'plainPassword|plain_password|resolvePlainPassword|revealUserPasswords|reveal-passwords|INITIAL_USERS|admin123|gv123' dist/client; then
+            echo "FAIL: Forbidden credential or plaintext identifier found in dist/client!"
+            exit 1
+          fi
+
+      - name: Run Automated Security Test Suite (SEC-01..SEC-11)
+        run: npm run test:security

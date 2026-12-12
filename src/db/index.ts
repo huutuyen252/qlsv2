@@ -3,6 +3,7 @@ import fs from 'fs';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import * as schema from './schema';
+import { redactSensitiveText } from '../utils/safeUserDto';
 
 const { Pool } = pg;
 
@@ -112,6 +113,9 @@ export const isRawPostgresError = (err: unknown, depth = 0): boolean => {
 };
 
 export const hasPostgresConfig = (): boolean => {
+  if (process.env.NODE_ENV === 'test' && process.env.ALLOW_TEST_DB !== 'true') {
+    return false;
+  }
   if (process.env.DATABASE_URL) return true;
   const requiredVariables = ['SQL_HOST', 'SQL_USER', 'SQL_PASSWORD', 'SQL_DB_NAME'] as const;
   return requiredVariables.every((variable) => !!process.env[variable]);
@@ -128,14 +132,15 @@ export const assertProductionDatabaseConfigured = (): void => {
 
 export const assertNoJsonFallbackInProduction = (context: string, cause?: unknown): void => {
   if (!isProductionStrictDbMode()) return;
-  const causeMsg =
+  const causeMsg = redactSensitiveText(
     cause instanceof Error
       ? cause.message
       : typeof cause === 'string'
         ? cause
         : cause
           ? String(cause)
-          : 'PostgreSQL pool unavailable';
+          : 'PostgreSQL pool unavailable'
+  );
   console.error(
     JSON.stringify({
       level: 'ERROR',
@@ -291,13 +296,13 @@ export const createPool = (): pg.Pool | null => {
         if (isBenignIdleDisconnect) {
           return;
         }
-        console.warn('[PostgreSQL] Pool client error:', msg || code || 'unknown');
+        console.warn('[PostgreSQL] Pool client error:', redactSensitiveText(msg || code || 'unknown'));
       });
     } catch (err) {
       if (isProductionStrictDbMode()) {
         throw err;
       }
-      console.warn('[PostgreSQL] Could not create pool:', err);
+      console.warn('[PostgreSQL] Could not create pool:', redactSensitiveText(err));
       return null;
     }
   }

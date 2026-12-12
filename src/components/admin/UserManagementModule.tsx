@@ -3,7 +3,7 @@
 // Tuân thủ Visual Source of Truth: Anti-AI Slop, Zero-Pill Discipline, Slate Palette, Dense Layout
 
 import React, { useState } from 'react';
-import { User, UserRole, UserPermission, SinhVien } from '../../types';
+import { User, CreateUserPayload, UpdateUserPayload, UserRole, UserPermission, SinhVien } from '../../types';
 import { SPECIALIZED_FACULTIES } from '../../utils/classHelper';
 import {
   ShieldCheck,
@@ -14,30 +14,17 @@ import {
   Search,
   CheckCircle2,
   Lock,
-  Unlock,
-  Trash2,
-  Edit3,
   X,
   KeyRound,
   AlertCircle,
-  Users,
-  Check,
-  Building,
-  Mail,
-  Calendar,
-  Sparkles,
-  Filter,
   Eye,
   EyeOff,
   Copy,
+  Check,
   RotateCcw,
   AlertTriangle,
 } from 'lucide-react';
 import {
-  EyeIcon,
-  EyeOffIcon,
-  CopyIcon,
-  CheckIcon,
   EditIcon,
   TrashIcon,
   LockIcon,
@@ -45,22 +32,52 @@ import {
 } from '../common/ActionIcons';
 import { apiService } from '../../services/apiService';
 
-const BCRYPT_HASH_PATTERN = /^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/;
-function getNonHashedPlainPassword(user?: User | null): string {
-  if (!user) return '';
-  const plain = user.plainPassword?.trim();
-  if (plain && !BCRYPT_HASH_PATTERN.test(plain)) return plain;
-  const pwd = user.password?.trim();
-  if (pwd && !BCRYPT_HASH_PATTERN.test(pwd)) return pwd;
-  return '';
+function generateBrowserSecurePassword(length = 12): string {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '!@#$%^&*_-+=';
+  const all = `${upper}${lower}${digits}${symbols}`;
+
+  const pickChar = (charset: string): string => {
+    const maxByte = Math.floor(256 / charset.length) * charset.length;
+    const buf = new Uint8Array(1);
+    while (true) {
+      window.crypto.getRandomValues(buf);
+      if (buf[0] < maxByte) {
+        return charset[buf[0] % charset.length];
+      }
+    }
+  };
+
+  const chars = [pickChar(upper), pickChar(lower), pickChar(digits), pickChar(symbols)];
+  while (chars.length < length) {
+    chars.push(pickChar(all));
+  }
+
+  for (let i = chars.length - 1; i > 0; i--) {
+    const buf = new Uint32Array(1);
+    window.crypto.getRandomValues(buf);
+    const j = buf[0] % (i + 1);
+    const tmp = chars[i];
+    chars[i] = chars[j];
+    chars[j] = tmp;
+  }
+
+  return chars.join('');
 }
 
 interface UserManagementModuleProps {
   currentUser: User | null;
   users: User[];
   students: SinhVien[];
-  onCreateUser: (userData: Partial<User>) => Promise<{ success: boolean; message: string }>;
-  onUpdateUser?: (id: string, userData: Partial<User>) => Promise<{ success: boolean; message: string }> | Promise<any>;
+  onCreateUser: (
+    userData: CreateUserPayload
+  ) => Promise<{ success: boolean; message: string; temporaryPassword?: string; oneTimeDisplay?: boolean }>;
+  onUpdateUser?: (
+    id: string,
+    userData: UpdateUserPayload
+  ) => Promise<{ success: boolean; message: string }> | Promise<any>;
   onUpdateRole: (id: string, role: UserRole, permissions?: UserPermission) => Promise<void>;
   onUpdatePermissions: (id: string, permissions: UserPermission) => Promise<void>;
   onUpdateStatus: (id: string, status: 'ACTIVE' | 'LOCKED' | 'PENDING') => Promise<void>;
@@ -82,14 +99,6 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
 }) => {
   const isAdmin = currentUser?.role === 'ADMIN';
 
-  // Visibility & Interaction States
-  const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({});
-  const [revealedPasswords, setRevealedPasswords] = useState<Record<string, string>>({});
-  const [showAllPasswords, setShowAllPasswords] = useState<boolean>(false);
-  const [isLoadingPasswords, setIsLoadingPasswords] = useState<boolean>(false);
-  const [loadingPasswordUserId, setLoadingPasswordUserId] = useState<string | null>(null);
-  const [copiedUserId, setCopiedUserId] = useState<string | null>(null);
-
   // Search & Filters
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<string>('ALL');
@@ -98,12 +107,13 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
   // Modals
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
+  const [resetTargetUser, setResetTargetUser] = useState<User | null>(null);
   const [userToDelete, setUserToDelete] = useState<User | null>(null);
 
   // Create User Form State
   const [newUsername, setNewUsername] = useState('');
   const [newFullName, setNewFullName] = useState('');
-  const [newPassword, setNewPassword] = useState('123456');
+  const [newPassword, setNewPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [newRole, setNewRole] = useState<UserRole>('STUDENT');
   const [newStudentCode, setNewStudentCode] = useState('');
@@ -111,6 +121,16 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
   const [newFaculty, setNewFaculty] = useState('');
   const [modalError, setModalError] = useState('');
   const [modalSuccess, setModalSuccess] = useState('');
+  const [createdTempPassword, setCreatedTempPassword] = useState<string | null>(null);
+  const [copiedOneTimeSecret, setCopiedOneTimeSecret] = useState(false);
+
+  // Reset Password Modal State
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [resetError, setResetError] = useState('');
+  const [resetSuccess, setResetSuccess] = useState('');
+  const [resetTempPassword, setResetTempPassword] = useState<string | null>(null);
+  const [isResetSubmitting, setIsResetSubmitting] = useState(false);
 
   // Edit User Form State
   const [editUsername, setEditUsername] = useState('');
@@ -125,8 +145,6 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
   const [editPermissions, setEditPermissions] = useState<UserPermission>({});
   const [editModalError, setEditModalError] = useState('');
   const [editModalSuccess, setEditModalSuccess] = useState('');
-
-  const existingFaculties = Array.from(new Set(users.map((u) => u.faculty).filter(Boolean)));
 
   // Permission Check: Only ADMIN can access
   if (!isAdmin) {
@@ -165,104 +183,80 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
   const studentCount = users.filter((u) => u.role === 'STUDENT').length;
   const lockedCount = users.filter((u) => u.status === 'LOCKED').length;
 
-  const handleGeneratePassword = (target: 'NEW' | 'EDIT') => {
-    const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$';
-    let rand = '';
-    for (let i = 0; i < 8; i++) {
-      rand += chars.charAt(Math.floor(Math.random() * chars.length));
-    }
+  const handleGeneratePassword = (target: 'NEW' | 'EDIT' | 'RESET') => {
+    const rand = generateBrowserSecurePassword(12);
     if (target === 'NEW') {
       setNewPassword(rand);
       setShowNewPassword(true);
+    } else if (target === 'RESET') {
+      setResetNewPassword(rand);
+      setShowResetPassword(true);
     } else {
       setEditPassword(rand);
       setShowEditPassword(true);
     }
   };
 
-  const getUserPasswordDisplay = (user: User) => {
-    if (revealedPasswords[user.id]) return revealedPasswords[user.id];
-    const plain = getNonHashedPlainPassword(user);
-    return plain || '••••••••';
+  const handleCopyOneTimeSecret = (secret: string) => {
+    navigator.clipboard.writeText(secret);
+    setCopiedOneTimeSecret(true);
+    setTimeout(() => setCopiedOneTimeSecret(false), 1500);
   };
 
-  const handleToggleShowAllPasswords = async () => {
-    if (showAllPasswords) {
-      setShowAllPasswords(false);
-      setVisiblePasswords({});
-      setRevealedPasswords({});
+  const handleOpenResetModal = (user: User) => {
+    setResetTargetUser(user);
+    setResetNewPassword('');
+    setShowResetPassword(false);
+    setResetError('');
+    setResetSuccess('');
+    setResetTempPassword(null);
+    setCopiedOneTimeSecret(false);
+  };
+
+  const handleCloseResetModal = () => {
+    setResetTargetUser(null);
+    setResetNewPassword('');
+    setResetError('');
+    setResetSuccess('');
+    setResetTempPassword(null);
+    setCopiedOneTimeSecret(false);
+  };
+
+  const handleResetPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetTargetUser) return;
+    setResetError('');
+    setResetSuccess('');
+    setResetTempPassword(null);
+
+    const trimmed = resetNewPassword.trim();
+    if (trimmed && trimmed.length < 8) {
+      setResetError('Mật khẩu mới phải có ít nhất 8 ký tự (hoặc để trống để tự sinh mật khẩu tạm ngẫu nhiên).');
       return;
     }
-    setIsLoadingPasswords(true);
-    try {
-      const res = await apiService.revealUserPasswords();
-      if (res.success && res.data) {
-        setRevealedPasswords(res.data);
-        setShowAllPasswords(true);
-      }
-    } finally {
-      setIsLoadingPasswords(false);
-    }
-  };
 
-  const handleToggleRowPassword = async (user: User) => {
-    const currentlyVisible = showAllPasswords || Boolean(visiblePasswords[user.id]);
-    if (currentlyVisible) {
-      if (showAllPasswords) {
-        const nextVisible: Record<string, boolean> = {};
-        users.forEach((u) => {
-          if (u.id !== user.id) nextVisible[u.id] = true;
-        });
-        setShowAllPasswords(false);
-        setVisiblePasswords(nextVisible);
+    setIsResetSubmitting(true);
+    try {
+      const res = await apiService.resetUserPassword(resetTargetUser.id, trimmed || undefined);
+      if (res.success) {
+        setResetSuccess(res.message || 'Đã đặt lại mật khẩu thành công.');
+        if (res.temporaryPassword) {
+          setResetTempPassword(res.temporaryPassword);
+        }
+        setResetNewPassword('');
       } else {
-        setVisiblePasswords((prev) => ({ ...prev, [user.id]: false }));
-      }
-      setRevealedPasswords((prev) => {
-        const next = { ...prev };
-        delete next[user.id];
-        return next;
-      });
-      return;
-    }
-
-    if (revealedPasswords[user.id] || user.plainPassword || user.password) {
-      setVisiblePasswords((prev) => ({ ...prev, [user.id]: true }));
-      return;
-    }
-
-    setLoadingPasswordUserId(user.id);
-    try {
-      const res = await apiService.revealUserPasswords([user.id]);
-      if (res.success && res.data && res.data[user.id]) {
-        setRevealedPasswords((prev) => ({ ...prev, [user.id]: res.data[user.id] }));
-        setVisiblePasswords((prev) => ({ ...prev, [user.id]: true }));
+        setResetError(res.message || 'Không thể đặt lại mật khẩu.');
       }
     } finally {
-      setLoadingPasswordUserId(null);
+      setIsResetSubmitting(false);
     }
-  };
-
-  const handleCopyPassword = async (user: User) => {
-    let pwd = revealedPasswords[user.id] || getNonHashedPlainPassword(user);
-    if (!pwd) {
-      const res = await apiService.revealUserPasswords([user.id]);
-      if (res.success && res.data && res.data[user.id]) {
-        pwd = res.data[user.id];
-      }
-    }
-    if (!pwd) return;
-    navigator.clipboard.writeText(pwd);
-    setCopiedUserId(user.id);
-    setTimeout(() => setCopiedUserId(null), 1500);
   };
 
   const handleOpenEditModal = (user: User) => {
     setEditingUser(user);
     setEditUsername(user.username);
     setEditFullName(user.fullName);
-    const knownPlain = revealedPasswords[user.id] || getNonHashedPlainPassword(user);
-    setEditPassword(knownPlain);
+    setEditPassword('');
     setShowEditPassword(false);
     setEditEmail(user.email || '');
     setEditFaculty(user.faculty || '');
@@ -298,7 +292,7 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
       return;
     }
 
-    const updatedData: Partial<User> = {
+    const updatedData: UpdateUserPayload = {
       username: editUsername.trim(),
       fullName: editFullName.trim(),
       email: editEmail.trim(),
@@ -309,9 +303,12 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
       permissions: editPermissions,
     };
 
-    if (editPassword && editPassword.trim() !== '' && !editPassword.includes('••••••••')) {
+    if (editPassword && editPassword.trim() !== '') {
+      if (editPassword.trim().length < 8) {
+        setEditModalError('Mật khẩu mới phải có tối thiểu 8 ký tự.');
+        return;
+      }
       updatedData.password = editPassword.trim();
-      updatedData.plainPassword = editPassword.trim();
     }
 
     if (onUpdateUser) {
@@ -324,16 +321,10 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
       await onUpdateRole(editingUser.id, editRole, editPermissions);
     }
 
-    if (updatedData.plainPassword && (showAllPasswords || visiblePasswords[editingUser.id])) {
-      setRevealedPasswords((prev) => ({
-        ...prev,
-        [editingUser.id]: updatedData.plainPassword as string,
-      }));
-    }
-
-    setEditModalSuccess('Đã cập nhật thông tin tài khoản và mật khẩu thành công!');
+    setEditModalSuccess('Đã cập nhật thông tin tài khoản thành công!');
     setTimeout(() => {
       setEditingUser(null);
+      setEditPassword('');
       setEditModalSuccess('');
     }, 1000);
   };
@@ -342,35 +333,48 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
     e.preventDefault();
     setModalError('');
     setModalSuccess('');
+    setCreatedTempPassword(null);
 
     if (!newUsername.trim() || !newFullName.trim()) {
       setModalError('Vui lòng nhập đầy đủ thông tin Tên đăng nhập và Họ tên');
       return;
     }
 
-    const rawPass = newPassword.trim() || '123456';
-    const res = await onCreateUser({
+    const trimmedPassword = newPassword.trim();
+    if (trimmedPassword && trimmedPassword.length < 8) {
+      setModalError('Mật khẩu ban đầu phải có tối thiểu 8 ký tự (hoặc để trống để hệ thống sinh mật khẩu tạm ngẫu nhiên).');
+      return;
+    }
+
+    const payload: CreateUserPayload = {
       username: newUsername.trim(),
       fullName: newFullName.trim(),
-      password: rawPass,
-      plainPassword: rawPass,
       role: newRole,
       studentCode: newRole === 'STUDENT' ? (newStudentCode || newUsername).trim() : undefined,
       email: newEmail.trim() || `${newUsername}@tdnu.edu.vn`,
       faculty: newFaculty,
-    });
+    };
+    if (trimmedPassword) {
+      payload.password = trimmedPassword;
+    }
+
+    const res = await onCreateUser(payload);
 
     if (res.success) {
-      setModalSuccess('Đã khởi tạo tài khoản và mật khẩu thành công!');
-      setTimeout(() => {
-        setIsCreateModalOpen(false);
-        setNewUsername('');
-        setNewFullName('');
-        setNewPassword('123456');
-        setNewStudentCode('');
-        setNewEmail('');
-        setModalSuccess('');
-      }, 1000);
+      setModalSuccess('Đã khởi tạo tài khoản an toàn (mật khẩu đã được mã hóa Bcrypt).');
+      setNewUsername('');
+      setNewFullName('');
+      setNewPassword('');
+      setNewStudentCode('');
+      setNewEmail('');
+      if (res.temporaryPassword) {
+        setCreatedTempPassword(res.temporaryPassword);
+      } else {
+        setTimeout(() => {
+          setIsCreateModalOpen(false);
+          setModalSuccess('');
+        }, 1000);
+      }
     } else {
       setModalError(res.message || 'Tạo tài khoản thất bại');
     }
@@ -405,6 +409,8 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
             onClick={() => {
               setModalError('');
               setModalSuccess('');
+              setCreatedTempPassword(null);
+              setNewPassword('');
               setIsCreateModalOpen(true);
             }}
             className="inline-flex items-center gap-1.5 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-1.5 rounded shadow-xs transition-colors cursor-pointer"
@@ -472,25 +478,6 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
           />
         </div>
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
-          <button
-            type="button"
-            disabled={isLoadingPasswords}
-            onClick={handleToggleShowAllPasswords}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded border transition-colors cursor-pointer disabled:opacity-60 ${
-              showAllPasswords
-                ? 'bg-amber-50 border-amber-300 text-amber-700 dark:bg-amber-950/70 dark:border-amber-800 dark:text-amber-300'
-                : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-750'
-            }`}
-          >
-            {showAllPasswords ? <EyeOff className="w-3.5 h-3.5 text-amber-600" /> : <Eye className="w-3.5 h-3.5" />}
-            <span>
-              {isLoadingPasswords
-                ? 'Đang tải mật khẩu...'
-                : showAllPasswords
-                ? 'Ẩn tất cả Mật khẩu'
-                : 'Hiện tất cả Mật khẩu'}
-            </span>
-          </button>
           <select
             id="select-filter-role"
             value={roleFilter}
@@ -522,7 +509,7 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
             <thead className="bg-slate-50 dark:bg-slate-800/80 text-[11px] font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-800">
               <tr>
                 <th className="px-3.5 py-2.5">Người Dùng / Mã Số</th>
-                <th className="px-3.5 py-2.5">Mật Khẩu (Password)</th>
+                <th className="px-3.5 py-2.5">Bảo Mật Mật Khẩu</th>
                 <th className="px-3.5 py-2.5">Vai Trò (Role)</th>
                 <th className="px-3.5 py-2.5">Email & Khoa / Đơn Vị</th>
                 <th className="px-3.5 py-2.5 text-center">Trạng Thái</th>
@@ -547,8 +534,6 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                     : null;
                   const displayAvatar =
                     user.avatar || studentMatch?.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80';
-                  const currentPasswordStr = getUserPasswordDisplay(user);
-                  const isPassVisible = showAllPasswords || visiblePasswords[user.id];
 
                   return (
                     <tr key={user.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors">
@@ -570,34 +555,19 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                         </div>
                       </td>
                       <td className="px-3.5 py-2.5">
-                        <div className="flex items-center gap-1">
-                          <span className="font-mono text-[11px] font-semibold px-2 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 rounded border border-slate-200 dark:border-slate-700">
-                            {isPassVisible ? currentPasswordStr : '••••••••'}
+                        <div className="flex items-center gap-1.5">
+                          <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold px-2 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 rounded border border-slate-200 dark:border-slate-700">
+                            <Lock className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                            Đã mã hóa
                           </span>
                           <button
                             type="button"
-                            disabled={loadingPasswordUserId === user.id}
-                            onClick={() => handleToggleRowPassword(user)}
-                            className="p-1 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100 rounded transition-colors cursor-pointer disabled:opacity-50"
-                            title={isPassVisible ? 'Ẩn mật khẩu' : 'Xem mật khẩu'}
+                            onClick={() => handleOpenResetModal(user)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/60 border border-amber-200 dark:border-amber-800 rounded transition-colors cursor-pointer"
+                            title="Đặt lại mật khẩu mới cho tài khoản"
                           >
-                            {isPassVisible ? (
-                              <EyeOffIcon className="w-3.5 h-3.5 text-amber-500" />
-                            ) : (
-                              <EyeIcon className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleCopyPassword(user)}
-                            className="p-1 text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-300 rounded transition-colors cursor-pointer"
-                            title="Sao chép mật khẩu"
-                          >
-                            {copiedUserId === user.id ? (
-                              <CheckIcon className="w-3.5 h-3.5 text-emerald-500" />
-                            ) : (
-                              <CopyIcon className="w-3.5 h-3.5" />
-                            )}
+                            <KeyRound className="w-3 h-3" />
+                            Đặt lại
                           </button>
                         </div>
                       </td>
@@ -755,9 +725,31 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
               </div>
             )}
             {modalSuccess && (
-              <div className="mb-3 p-2.5 bg-emerald-50 dark:bg-emerald-950/80 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs rounded flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-                <span>{modalSuccess}</span>
+              <div className="mb-3 p-2.5 bg-emerald-50 dark:bg-emerald-950/80 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs rounded space-y-2">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                  <span>{modalSuccess}</span>
+                </div>
+                {createdTempPassword && (
+                  <div className="p-2 bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 rounded space-y-1.5">
+                    <div className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                      Mật khẩu tạm (chỉ hiển thị duy nhất một lần này):
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <code className="font-mono text-xs font-bold text-slate-900 dark:text-white">
+                        {createdTempPassword}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyOneTimeSecret(createdTempPassword)}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 rounded cursor-pointer"
+                      >
+                        {copiedOneTimeSecret ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedOneTimeSecret ? 'Đã chép' : 'Sao chép'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -870,10 +862,9 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                 <div className="relative">
                   <input
                     type={showNewPassword ? 'text' : 'password'}
-                    required
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="Nhập mật khẩu..."
+                    placeholder="Tối thiểu 8 ký tự (để trống để tự sinh mật khẩu tạm)..."
                     className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded pl-2.5 pr-8 py-1.5 text-xs text-slate-900 dark:text-white font-mono focus:outline-none"
                   />
                   <button
@@ -1022,7 +1013,7 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                       type={showEditPassword ? 'text' : 'password'}
                       value={editPassword}
                       onChange={(e) => setEditPassword(e.target.value)}
-                      placeholder="Để trống nếu giữ nguyên mật khẩu hiện tại..."
+                      placeholder="•••••••• (Để trống nếu giữ nguyên mật khẩu hiện tại)"
                       className="w-full bg-white dark:bg-slate-900 border border-amber-400 dark:border-amber-600 rounded pl-2.5 pr-8 py-1.5 text-xs text-slate-900 dark:text-amber-200 font-mono focus:outline-none"
                     />
                     <button
@@ -1245,6 +1236,120 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                   className="px-4 py-1.5 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white rounded shadow-xs transition-colors cursor-pointer"
                 >
                   Lưu Thông Tin & Mật Khẩu
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* RESET PASSWORD MODAL (SEC-05) */}
+      {resetTargetUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded max-w-md w-full p-5 shadow-xl space-y-3 relative">
+            <button
+              type="button"
+              onClick={handleCloseResetModal}
+              className="absolute top-4 right-4 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <div className="flex items-center gap-2.5 border-b border-slate-200 dark:border-slate-800 pb-2.5">
+              <div className="p-2 bg-amber-50 dark:bg-amber-950 text-amber-600 dark:text-amber-400 rounded border border-amber-200 dark:border-amber-800">
+                <KeyRound className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-tight">
+                  Đặt Lại Mật Khẩu Người Dùng
+                </h3>
+                <p className="text-[11px] text-slate-500 font-mono">
+                  {resetTargetUser.fullName} • {resetTargetUser.username}
+                </p>
+              </div>
+            </div>
+
+            {resetError && (
+              <div className="p-2.5 bg-rose-50 dark:bg-rose-950/80 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs rounded flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+                <span>{resetError}</span>
+              </div>
+            )}
+
+            {resetSuccess && (
+              <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/80 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs rounded space-y-2">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                  <span>{resetSuccess}</span>
+                </div>
+                {resetTempPassword && (
+                  <div className="p-2 bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 rounded space-y-1.5">
+                    <div className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                      Mật khẩu tạm (chỉ hiển thị một lần, hệ thống chỉ lưu bản băm Bcrypt):
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <code className="font-mono text-xs font-bold text-slate-900 dark:text-white">
+                        {resetTempPassword}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyOneTimeSecret(resetTempPassword)}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 rounded cursor-pointer"
+                      >
+                        {copiedOneTimeSecret ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedOneTimeSecret ? 'Đã chép' : 'Sao chép'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <form onSubmit={handleResetPasswordSubmit} className="space-y-3 text-xs">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Mật khẩu mới (tùy chọn):
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => handleGeneratePassword('RESET')}
+                    className="text-[10px] text-blue-600 dark:text-blue-400 hover:underline font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Tạo ngẫu nhiên
+                  </button>
+                </div>
+                <div className="relative">
+                  <input
+                    type={showResetPassword ? 'text' : 'password'}
+                    value={resetNewPassword}
+                    onChange={(e) => setResetNewPassword(e.target.value)}
+                    placeholder="Để trống để máy chủ tự sinh mật khẩu tạm ngẫu nhiên..."
+                    className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded pl-2.5 pr-8 py-1.5 text-xs text-slate-900 dark:text-white font-mono focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowResetPassword(!showResetPassword)}
+                    className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-600"
+                  >
+                    {showResetPassword ? <EyeOff className="w-3.5 h-3.5 text-amber-500" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={handleCloseResetModal}
+                  className="px-3 py-1.5 text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded transition-colors cursor-pointer"
+                >
+                  Đóng
+                </button>
+                <button
+                  type="submit"
+                  disabled={isResetSubmitting}
+                  className="px-4 py-1.5 text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white rounded shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {isResetSubmitting ? 'Đang đặt lại...' : 'Xác Nhận Đặt Lại'}
                 </button>
               </div>
             </form>

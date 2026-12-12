@@ -22,8 +22,12 @@ import {
   systemConfig,
 } from './schema';
 import { eq, and, sql, ilike, or } from 'drizzle-orm';
-import { INITIAL_USERS, INITIAL_SINH_VIEN } from '../data/initialData';
-import { hashPassword, isBcryptHash, resolvePlainPassword } from '../utils/security';
+import { INITIAL_SINH_VIEN } from '../data/initialData';
+import {
+  assertSafeUserPersistencePayload,
+  redactSensitiveText,
+  stripForbiddenCredentialFields,
+} from '../utils/safeUserDto';
 
 // Persistent storage file for non-production local fallback only
 const DATA_STORE_PATH = path.join(process.cwd(), '.app_data_storage.json');
@@ -54,11 +58,7 @@ export const DEFAULT_SYSTEM_CONFIG: Record<string, any> = {
 };
 
 // In-memory fallback repositories (strictly disabled in production via assertNoJsonFallbackInProduction)
-let memoryUsers: any[] = INITIAL_USERS.map((u) => ({
-  ...u,
-  plainPassword: u.plainPassword || u.password,
-  password: hashPassword(u.password || '123456'),
-}));
+let memoryUsers: any[] = [];
 let memorySinhVien: any[] = [...INITIAL_SINH_VIEN];
 let memoryMonHoc: any[] = [];
 let memoryDiem: any[] = [];
@@ -77,7 +77,7 @@ let memoryMigrationConflictLog: any[] = [];
 let memorySystemConfig: Record<string, any> = { ...DEFAULT_SYSTEM_CONFIG };
 
 export function saveToDisk() {
-  if (dbModule.isProductionStrictDbMode()) {
+  if (dbModule.isProductionStrictDbMode() || process.env.NODE_ENV === 'test') {
     return;
   }
   try {
@@ -102,12 +102,12 @@ export function saveToDisk() {
     };
     fs.writeFileSync(DATA_STORE_PATH, JSON.stringify(payload, null, 2), 'utf-8');
   } catch (err) {
-    console.warn('[Storage] Error persisting data store to disk:', err);
+    console.warn('[Storage] Error persisting data store to disk:', redactSensitiveText(err));
   }
 }
 
 export function loadFromDisk() {
-  if (dbModule.isProductionStrictDbMode()) {
+  if (dbModule.isProductionStrictDbMode() || process.env.NODE_ENV === 'test') {
     return;
   }
   try {
@@ -115,7 +115,7 @@ export function loadFromDisk() {
       const raw = fs.readFileSync(DATA_STORE_PATH, 'utf-8');
       const data = JSON.parse(raw);
       if (Array.isArray(data.memoryUsers) && data.memoryUsers.length > 0) {
-        memoryUsers = data.memoryUsers.map(({ plainPassword: _plain, ...u }: any) => u);
+        memoryUsers = data.memoryUsers.map((u: any) => stripForbiddenCredentialFields(u));
       }
       if (Array.isArray(data.memorySinhVien)) {
         memorySinhVien = data.memorySinhVien;
@@ -249,7 +249,6 @@ export async function ensureDatabaseSchema() {
           "role" text NOT NULL,
           "email" text NOT NULL,
           "password" text,
-          "plain_password" text,
           "avatar" text,
           "student_code" text,
           "faculty" text,
@@ -445,7 +444,6 @@ export async function ensureDatabaseSchema() {
         ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "faculty" text;
         ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "status" text DEFAULT 'ACTIVE';
         ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "created_at" text;
-        ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "plain_password" text;
 
         ALTER TABLE "sinh_vien" ADD COLUMN IF NOT EXISTS "avatar" text;
         ALTER TABLE "sinh_vien" ADD COLUMN IF NOT EXISTS "lop_id" text;
@@ -689,66 +687,27 @@ export async function ensureDatabaseSchema() {
       client.release();
     }
   } catch (err: any) {
-    console.warn('[DB] Auto-migration check:', err?.message);
+    console.warn('[DB] Auto-migration check:', redactSensitiveText(err?.message));
   }
 }
 
 export async function seedInitialDataIfNeeded() {
+  // SEC-06: Never seed default credentials in production
+  if (process.env.NODE_ENV === 'production') {
+    if (db) {
+      await ensureDatabaseSchema();
+    }
+    return;
+  }
   if (!db) {
     dbModule.assertNoJsonFallbackInProduction('seedInitialDataIfNeeded:no_db');
-    if (memoryUsers.length === 0) {
-      memoryUsers = INITIAL_USERS.map((u) => ({
-        ...u,
-        plainPassword: u.plainPassword || u.password,
-        password: hashPassword(u.password || '123456'),
-      }));
-      saveToDisk();
-    }
     return;
   }
   try {
     await ensureDatabaseSchema();
-    const existingUsers = await db.select().from(users).limit(1);
-    if (existingUsers.length === 0) {
-      console.log('Seeding initial system users to PostgreSQL with Bcrypt encryption...');
-      for (const u of INITIAL_USERS) {
-        await db.insert(users).values({
-          id: u.id,
-          username: u.username,
-          fullName: u.fullName,
-          role: u.role,
-          email: u.email,
-          password: hashPassword(u.password || '123456'),
-          plainPassword: u.plainPassword || u.password,
-          avatar: u.avatar,
-          faculty: u.faculty,
-          status: u.status || 'ACTIVE',
-          permissions: u.permissions || {},
-          createdAt: u.createdAt || new Date().toISOString().split('T')[0],
-        }).onConflictDoNothing();
-      }
-      console.log('Initial users seeded with Bcrypt hash successfully.');
-    } else {
-      // Tự động quét và nâng cấp mật khẩu của người dùng hiện có trong PostgreSQL sang Bcrypt hash
-      try {
-        const allCurrentUsers = await db.select().from(users);
-        for (const u of allCurrentUsers) {
-          if (u.password && !isBcryptHash(u.password)) {
-            const hashed = hashPassword(u.password);
-            await db
-              .update(users)
-              .set({ password: hashed, plainPassword: u.plainPassword || u.password })
-              .where(eq(users.id, u.id));
-            console.log(`[Security] Đã mã hóa Bcrypt cho tài khoản [${u.username}] trong PostgreSQL.`);
-          }
-        }
-      } catch (migErr) {
-        console.warn('[Security] Không thể quét nâng cấp bcrypt trong CSDL:', (migErr as any)?.message);
-      }
-    }
   } catch (error) {
     dbModule.assertNoJsonFallbackInProduction('seedInitialDataIfNeeded', error);
-    console.warn('[DB] Fallback in-memory state will be used:', (error as any)?.message);
+    console.warn('[DB] Fallback in-memory state will be used:', redactSensitiveText((error as any)?.message));
   }
 }
 
@@ -795,9 +754,10 @@ export async function getUserByUsername(username: string) {
 }
 
 export async function createUser(userData: any) {
+  const safePayload = assertSafeUserPersistencePayload(userData, { requirePassword: true });
   if (db) {
     try {
-      const res = await db.insert(users).values(userData).returning();
+      const res = await db.insert(users).values(safePayload).returning();
       return res[0];
     } catch (err) {
       dbModule.assertNoJsonFallbackInProduction('createUser', err);
@@ -805,16 +765,17 @@ export async function createUser(userData: any) {
   } else {
     dbModule.assertNoJsonFallbackInProduction('createUser:no_db');
   }
-  const newUser = { ...userData, id: userData.id || `u-${Date.now()}` };
+  const newUser = { ...safePayload, id: safePayload.id || `u-${Date.now()}` };
   memoryUsers.push(newUser);
   saveToDisk();
   return newUser;
 }
 
 export async function updateUser(id: string, updateData: any) {
+  const safePayload = assertSafeUserPersistencePayload(updateData, { requirePassword: false });
   if (db) {
     try {
-      const res = await db.update(users).set(updateData).where(eq(users.id, id)).returning();
+      const res = await db.update(users).set(safePayload).where(eq(users.id, id)).returning();
       return res[0] || null;
     } catch (err) {
       dbModule.assertNoJsonFallbackInProduction('updateUser', err);
@@ -824,7 +785,7 @@ export async function updateUser(id: string, updateData: any) {
   }
   const idx = memoryUsers.findIndex((u) => u.id === id || u.username === id);
   if (idx !== -1) {
-    memoryUsers[idx] = { ...memoryUsers[idx], ...updateData };
+    memoryUsers[idx] = { ...memoryUsers[idx], ...safePayload };
     saveToDisk();
     return memoryUsers[idx];
   }

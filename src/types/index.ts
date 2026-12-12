@@ -22,14 +22,21 @@ export interface User {
   fullName: string;
   role: UserRole;
   email: string;
-  password?: string;
-  plainPassword?: string;
   avatar?: string;
   studentCode?: string;
   faculty?: string;
   status?: 'ACTIVE' | 'LOCKED' | 'PENDING';
   permissions?: UserPermission;
   createdAt?: string;
+}
+
+export interface CreateUserPayload extends Partial<User> {
+  password?: string;
+}
+
+export interface UpdateUserPayload extends Partial<User> {
+  password?: string;
+  currentPassword?: string;
 }
 
 export interface HoSoFile {

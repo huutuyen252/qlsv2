@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { User, SinhVien, Diem, RenLuyen, ThoiKhoaBieu, ThiLaiHocLai, UserRole, UserPermission, GpaSummary, MonHoc, HocKy, NamHoc } from './types';
-import { INITIAL_USERS } from './data/initialData';
+import { User, CreateUserPayload, UpdateUserPayload, SinhVien, Diem, RenLuyen, ThoiKhoaBieu, ThiLaiHocLai, UserRole, UserPermission, GpaSummary, MonHoc, HocKy, NamHoc } from './types';
 import { apiService, clearAuthToken, getAuthToken } from './services/apiService';
 import {
   clientSyncService,
@@ -51,10 +50,19 @@ function persistCurrentUserSafely(user: User | null): void {
       return;
     }
     const avatarVal = typeof user.avatar === 'string' ? user.avatar : undefined;
-    const safeUser: User =
-      avatarVal && (avatarVal.length > 4096 || avatarVal.startsWith('data:'))
-        ? { ...user, avatar: undefined }
-        : user;
+    const safeUser: User = {
+      id: user.id,
+      username: user.username,
+      fullName: user.fullName,
+      role: user.role,
+      email: user.email,
+      avatar: avatarVal && (avatarVal.length > 4096 || avatarVal.startsWith('data:')) ? undefined : avatarVal,
+      studentCode: user.studentCode,
+      faculty: user.faculty,
+      status: user.status,
+      permissions: user.permissions,
+      createdAt: user.createdAt,
+    };
     localStorage.setItem('app_current_user', JSON.stringify(safeUser));
     localStorage.setItem('app_last_activity_time', String(Date.now()));
   } catch {
@@ -180,7 +188,7 @@ export default function App() {
   const [openAttendanceTrigger, setOpenAttendanceTrigger] = useState<number>(0);
 
   // Core Database States
-  const [users, setUsers] = useState<User[]>(INITIAL_USERS);
+  const [users, setUsers] = useState<User[]>([]);
   const [subjects, setSubjects] = useState<MonHoc[]>([]);
   const [students, setStudents] = useState<SinhVien[]>([]);
   const [grades, setGrades] = useState<Diem[]>([]);
@@ -547,7 +555,7 @@ export default function App() {
     return res;
   };
 
-  const handleCreateUser = async (userData: Partial<User>) => {
+  const handleCreateUser = async (userData: CreateUserPayload) => {
     const res = await apiService.createUser(userData);
     if (res.success) {
       showToast(res.message);
@@ -556,7 +564,7 @@ export default function App() {
     return res;
   };
 
-  const handleUpdateUser = async (id: string, userData: Partial<User>) => {
+  const handleUpdateUser = async (id: string, userData: UpdateUserPayload) => {
     const targetUser =
       users.find((u) => u.id === id || u.username === id) ||
       (currentUser && (currentUser.id === id || currentUser.username === id) ? currentUser : undefined);
@@ -611,7 +619,8 @@ export default function App() {
     if (res.success) {
       showToast(res.message || 'Cập nhật tài khoản thành công');
       if (currentUser && (currentUser.id === id || currentUser.username === id)) {
-        const updated = res.data ? res.data : { ...currentUser, ...userData };
+        const { password: _pwd, currentPassword: _curPwd, ...safePatch } = userData;
+        const updated: User = res.data ? res.data : { ...currentUser, ...safePatch };
         setCurrentUser(updated);
         persistCurrentUserSafely(updated);
       }
