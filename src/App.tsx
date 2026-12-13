@@ -896,17 +896,25 @@ export default function App() {
   const handleRegisterRetake = async (data: { maSV: string; maMH: string; loaiDangKy: 'THI_LAI' | 'HOC_LAI'; hocKy: string; namHoc: string; phiDiem?: number }) => {
     const res = await apiService.registerRetake(data);
     if (res.success) {
-      showToast('Đăng ký thi lại / học lại thành công');
-      loadAllData();
+      showToast(res.message || 'Đăng ký thi lại / học lại thành công');
+      await loadAllData();
+    } else {
+      showToast(res.message || 'Đăng ký thi lại / học lại thất bại');
     }
   };
 
-  const handleApproveRetake = async (id: string, status: string, phiDiem?: number) => {
+  const handleApproveRetake = async (id: string, status: string, phiDiem?: number): Promise<boolean> => {
     const res = await apiService.approveRetake(id, status, phiDiem);
     if (res.success) {
-      showToast('Đã cập nhật hồ sơ đăng ký');
-      loadAllData();
+      if (res.data) {
+        setRetakes((prev) => prev.map((item) => (item.id === id ? { ...item, ...res.data } : item)));
+      }
+      showToast(res.message || 'Đã cập nhật hồ sơ đăng ký');
+      await loadAllData();
+      return true;
     }
+    showToast(res.message || 'Cập nhật hồ sơ đăng ký thất bại');
+    return false;
   };
 
   // Schedule Operations
@@ -1430,8 +1438,14 @@ export default function App() {
                       onApproveRetake={handleApproveRetake}
                       onDeleteRetake={async (id) => {
                         const res = await apiService.deleteRetake(id);
-                        showToast(res.message);
-                        await loadAllData();
+                        if (res.success) {
+                          setRetakes((prev) => prev.filter((item) => item.id !== id));
+                          showToast(res.message || 'Đã xóa đơn đăng ký thi lại/học lại');
+                          await loadAllData();
+                          return true;
+                        }
+                        showToast(res.message || 'Xóa đơn đăng ký thất bại');
+                        return false;
                       }}
                     />
                   )}

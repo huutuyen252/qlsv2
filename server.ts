@@ -31,6 +31,7 @@ import {
   deleteThoiKhoaBieu,
   deleteThoiKhoaBieuByYear,
   getAllThiLaiHocLai,
+  getThiLaiHocLaiById,
   createThiLaiHocLai,
   updateThiLaiHocLai,
   deleteThiLaiHocLai,
@@ -2068,6 +2069,18 @@ export async function createApp(options: { enableVite?: boolean; skipBootDb?: bo
       const monHocObj = await getMonHocByMaMH(maMH);
       const finalTenMH = monHocObj?.tenMH || tenMH || 'Môn học';
       const finalSoTinChi = monHocObj?.soTinChi || Number(soTinChi || 3);
+      let resolvedPhiDiem = 0;
+      if (req.authUser?.role !== 'STUDENT') {
+        if (phiDiem !== undefined && phiDiem !== null && phiDiem !== '') {
+          const parsedFee = Number(phiDiem);
+          if (!Number.isFinite(parsedFee) || parsedFee < 0 || parsedFee > 2147483647) {
+            return res.status(400).json({ success: false, message: 'Mức lệ phí không hợp lệ.' });
+          }
+          resolvedPhiDiem = Math.round(parsedFee);
+        } else {
+          resolvedPhiDiem = loaiDangKy === 'THI_LAI' ? 150000 : (finalSoTinChi * 350000);
+        }
+      }
       const newRetake: ThiLaiHocLai = {
         id: `dk-${Date.now()}`,
         maSV,
@@ -2079,7 +2092,7 @@ export async function createApp(options: { enableVite?: boolean; skipBootDb?: bo
         lanThi: Number(lanThi || 1),
         hocKy: hocKy || 'HK1',
         namHoc: namHoc || '2025-2026',
-        phiDiem: Number(phiDiem || (loaiDangKy === 'THI_LAI' ? 150000 : (finalSoTinChi * 350000))),
+        phiDiem: resolvedPhiDiem,
         trangThai: 'CHO_DUYET',
         ketQua: 'CHUA_CO_DIEM',
         ngayDangKy: new Date().toISOString().split('T')[0],
@@ -2093,12 +2106,86 @@ export async function createApp(options: { enableVite?: boolean; skipBootDb?: bo
   app.put('/api/retakes/:id/approve', requirePortalPermission('canApproveRetakes'), async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      const { trangThai, ketQua } = req.body;
-      const updated = await updateThiLaiHocLai(id, {
-        trangThai: trangThai || 'DA_DUYET',
-        ketQua: ketQua || 'CHUA_CO_DIEM',
+      const { trangThai, ketQua, phiDiem } = req.body;
+      const updatePayload: Record<string, any> = {};
+
+      if (trangThai !== undefined && trangThai !== null && String(trangThai).trim() !== '') {
+        const cleanStatus = String(trangThai).trim();
+        if (!['CHO_DUYET', 'DA_DUYET', 'TU_CHOI'].includes(cleanStatus)) {
+          return res.status(400).json({ success: false, message: 'Trạng thái duyệt không hợp lệ.' });
+        }
+        updatePayload.trangThai = cleanStatus;
+      }
+
+      if (ketQua !== undefined && ketQua !== null && String(ketQua).trim() !== '') {
+        updatePayload.ketQua = String(ketQua).trim();
+      }
+
+      if (phiDiem !== undefined && phiDiem !== null && phiDiem !== '') {
+        const parsedFee = Number(phiDiem);
+        if (!Number.isFinite(parsedFee) || parsedFee < 0 || parsedFee > 2147483647) {
+          return res.status(400).json({ success: false, message: 'Mức lệ phí phải là số nguyên không âm hợp lệ.' });
+        }
+        updatePayload.phiDiem = Math.round(parsedFee);
+      }
+
+      if (Object.keys(updatePayload).length === 0) {
+        updatePayload.trangThai = 'DA_DUYET';
+      }
+
+      const updated = await updateThiLaiHocLai(id, updatePayload);
+      if (!updated) {
+        return res.status(404).json({ success: false, message: 'Không tìm thấy đơn đăng ký thi lại/học lại.' });
+      }
+      return res.json({
+        success: true,
+        message:
+          phiDiem !== undefined
+            ? 'Đã cập nhật lệ phí và hồ sơ đăng ký thành công'
+            : 'Duyệt yêu cầu đăng ký thành công trong PostgreSQL',
+        data: updated,
       });
-      return res.json({ success: true, message: 'Duyệt yêu cầu đăng ký thành công trong PostgreSQL', data: updated });
+    } catch (error: any) {
+      return sendServerError(res, error);
+    }
+  });
+  app.delete('/api/retakes/:id', requirePortalAuth, async (req: PortalAuthRequest, res: Response) => {
+    try {
+      const { id } = req.params;
+      const existing = await getThiLaiHocLaiById(id);
+      if (!existing) {
+        return res.status(404).json({ success: false, message: 'Không tìm thấy đơn đăng ký thi lại/học lại.' });
+      }
+
+      const canManageRetakes = hasPortalPermission(req.authUser, 'canApproveRetakes');
+      if (!canManageRetakes) {
+        if (req.authUser?.role === 'STUDENT') {
+          const ownCode = (req.authUser.studentCode || req.authUser.username || '').trim().toLowerCase();
+          if (!ownCode || ownCode !== String(existing.maSV || '').trim().toLowerCase()) {
+            return res.status(403).json({
+              success: false,
+              message: 'Sinh viên chỉ được hủy đơn đăng ký thi lại/học lại của chính mình.',
+            });
+          }
+          if (existing.trangThai !== 'CHO_DUYET') {
+            return res.status(403).json({
+              success: false,
+              message: 'Đơn đăng ký đã được duyệt, sinh viên không thể tự hủy.',
+            });
+          }
+        } else {
+          return res.status(403).json({
+            success: false,
+            message: 'Tài khoản của bạn chưa được cấp quyền xóa đơn đăng ký thi lại/học lại.',
+          });
+        }
+      }
+
+      const deleted = await deleteThiLaiHocLai(id);
+      if (!deleted) {
+        return res.status(404).json({ success: false, message: 'Không tìm thấy đơn đăng ký thi lại/học lại để xóa.' });
+      }
+      return res.json({ success: true, message: 'Đã xóa đơn đăng ký thi lại/học lại thành công.' });
     } catch (error: any) {
       return sendServerError(res, error);
     }

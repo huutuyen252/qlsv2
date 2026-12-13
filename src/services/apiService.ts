@@ -682,16 +682,18 @@ export const apiService = {
       return { success: false, message: 'Đăng ký thất bại' };
     }
   },
-  async approveRetake(id: string, status: string, phiDiem?: number): Promise<{ success: boolean; message: string }> {
+  async approveRetake(id: string, status: string, phiDiem?: number): Promise<{ success: boolean; message: string; data?: ThiLaiHocLai }> {
     try {
-      const res = await authFetch(`${API_BASE}/retakes/${id}/approve`, {
+      const res = await authFetch(`${API_BASE}/retakes/${encodeURIComponent(id)}/approve`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ trangThai: status, phiDiem }),
+        body: JSON.stringify({ trangThai: status, ...(phiDiem !== undefined ? { phiDiem } : {}) }),
       });
-      return await res.json();
+      const json = await res.json().catch(() => null);
+      if (json && typeof json.success === 'boolean') return json;
+      return { success: false, message: 'Cập nhật hồ sơ đăng ký thất bại' };
     } catch {
-      return { success: false, message: 'Duyệt thất bại' };
+      return { success: false, message: 'Cập nhật hồ sơ đăng ký thất bại' };
     }
   },
   async getAttendance(params?: { maSV?: string; maMH?: string; lop?: string }): Promise<{ success: boolean; data: DiemDanh[]; code?: string; message?: string }> {
@@ -931,8 +933,10 @@ export const apiService = {
   },
   async deleteRetake(id: string): Promise<{ success: boolean; message: string }> {
     try {
-      const res = await authFetch(`${API_BASE}/retakes/${id}`, { method: 'DELETE' });
-      return await res.json();
+      const res = await authFetch(`${API_BASE}/retakes/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const json = await res.json().catch(() => null);
+      if (json && typeof json.success === 'boolean') return json;
+      return { success: false, message: 'Xóa đơn thi lại thất bại' };
     } catch {
       return { success: false, message: 'Xóa đơn thi lại thất bại' };
     }

@@ -31,8 +31,8 @@ interface RetakeModuleProps {
     namHoc: string;
     phiDiem?: number;
   }) => void;
-  onApproveRetake: (id: string, status: string, phiDiem?: number) => void;
-  onDeleteRetake?: (id: string) => Promise<void>;
+  onApproveRetake: (id: string, status: string, phiDiem?: number) => Promise<boolean> | void;
+  onDeleteRetake?: (id: string) => Promise<boolean | void>;
 }
 
 export const RetakeModule: React.FC<RetakeModuleProps> = ({
@@ -48,7 +48,8 @@ export const RetakeModule: React.FC<RetakeModuleProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingFeeId, setEditingFeeId] = useState<string | null>(null);
-  const [tempFee, setTempFee] = useState<number>(0);
+  const [tempFeeInput, setTempFeeInput] = useState<string>('0');
+  const [isSavingFee, setIsSavingFee] = useState<boolean>(false);
 
   // In-modal delete confirmation state (Zero window.confirm)
   const [deletingRetake, setDeletingRetake] = useState<ThiLaiHocLai | null>(null);
@@ -110,12 +111,28 @@ export const RetakeModule: React.FC<RetakeModuleProps> = ({
     setIsModalOpen(false);
   };
 
+  const handleSaveFee = async (retake: ThiLaiHocLai) => {
+    if (isSavingFee) return;
+    const parsedFee = Math.max(0, Math.round(Number(tempFeeInput) || 0));
+    setIsSavingFee(true);
+    try {
+      const ok = await onApproveRetake(retake.id, retake.trangThai, parsedFee);
+      if (ok !== false) {
+        setEditingFeeId(null);
+      }
+    } finally {
+      setIsSavingFee(false);
+    }
+  };
+
   const handleConfirmDelete = async () => {
     if (!deletingRetake || !onDeleteRetake) return;
     setIsDeleting(true);
     try {
-      await onDeleteRetake(deletingRetake.id);
-      setDeletingRetake(null);
+      const ok = await onDeleteRetake(deletingRetake.id);
+      if (ok !== false) {
+        setDeletingRetake(null);
+      }
     } finally {
       setIsDeleting(false);
     }
@@ -214,23 +231,32 @@ export const RetakeModule: React.FC<RetakeModuleProps> = ({
                         <div className="flex items-center gap-1">
                           <input
                             type="number"
+                            min={0}
                             step={10000}
-                            value={tempFee}
-                            onChange={(e) => setTempFee(Number(e.target.value) || 0)}
-                            className="w-24 px-1.5 py-0.5 bg-white dark:bg-slate-800 border border-blue-500 rounded text-xs font-mono font-bold"
+                            value={tempFeeInput}
+                            onChange={(e) => setTempFeeInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleSaveFee(r);
+                              } else if (e.key === 'Escape') {
+                                setEditingFeeId(null);
+                              }
+                            }}
+                            disabled={isSavingFee}
+                            className="w-28 px-1.5 py-0.5 bg-white dark:bg-slate-800 border border-blue-500 rounded text-xs font-mono font-bold text-slate-900 dark:text-white"
                           />
                           <button
                             type="button"
-                            onClick={() => {
-                              onApproveRetake(r.id, r.trangThai, tempFee);
-                              setEditingFeeId(null);
-                            }}
-                            className="px-2 py-0.5 bg-blue-600 hover:bg-blue-700 text-white text-[11px] rounded font-bold cursor-pointer"
+                            disabled={isSavingFee}
+                            onClick={() => void handleSaveFee(r)}
+                            className="px-2 py-0.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-[11px] rounded font-bold cursor-pointer"
                           >
-                            Lưu
+                            {isSavingFee ? '...' : 'Lưu'}
                           </button>
                           <button
                             type="button"
+                            disabled={isSavingFee}
                             onClick={() => setEditingFeeId(null)}
                             className="px-2 py-0.5 bg-slate-200 dark:bg-slate-700 text-[11px] rounded cursor-pointer"
                           >
@@ -253,7 +279,7 @@ export const RetakeModule: React.FC<RetakeModuleProps> = ({
                               type="button"
                               onClick={() => {
                                 setEditingFeeId(r.id);
-                                setTempFee(r.phiDiem || 0);
+                                setTempFeeInput(String(r.phiDiem || 0));
                               }}
                               className="text-[10px] text-blue-600 dark:text-blue-400 font-semibold hover:underline cursor-pointer ml-1"
                               title="Cập nhật mức phí đào tạo"
@@ -311,7 +337,7 @@ export const RetakeModule: React.FC<RetakeModuleProps> = ({
                           </button>
                         )}
 
-                        {onDeleteRetake && (
+                        {onDeleteRetake && (!isStudent || r.trangThai === 'CHO_DUYET') && (
                           <button
                             type="button"
                             onClick={() => setDeletingRetake(r)}

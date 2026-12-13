@@ -1409,6 +1409,20 @@ export async function getAllThiLaiHocLai(maSV?: string) {
   return [...memoryThiLaiHocLai];
 }
 
+export async function getThiLaiHocLaiById(id: string) {
+  if (db) {
+    try {
+      const res = await db.select().from(thiLaiHocLai).where(eq(thiLaiHocLai.id, id));
+      return res[0] || null;
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('getThiLaiHocLaiById', err);
+    }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('getThiLaiHocLaiById:no_db');
+  }
+  return memoryThiLaiHocLai.find((t) => t.id === id) || null;
+}
+
 export async function createThiLaiHocLai(data: any) {
   const item = { ...data, id: data.id || `tl-${Date.now()}-${Math.random().toString(36).substring(2, 7)}` };
   if (db) {
@@ -1449,17 +1463,24 @@ export async function updateThiLaiHocLai(id: string, data: any) {
 export async function deleteThiLaiHocLai(id: string) {
   if (db) {
     try {
-      await db.delete(thiLaiHocLai).where(eq(thiLaiHocLai.id, id));
-      return true;
+      const deleted = await db
+        .delete(thiLaiHocLai)
+        .where(eq(thiLaiHocLai.id, id))
+        .returning({ id: thiLaiHocLai.id });
+      return deleted.length > 0;
     } catch (err) {
       dbModule.assertNoJsonFallbackInProduction('deleteThiLaiHocLai', err);
     }
   } else {
     dbModule.assertNoJsonFallbackInProduction('deleteThiLaiHocLai:no_db');
   }
+  const prevLen = memoryThiLaiHocLai.length;
   memoryThiLaiHocLai = memoryThiLaiHocLai.filter((t) => t.id !== id);
-  saveToDisk();
-  return true;
+  if (memoryThiLaiHocLai.length !== prevLen) {
+    saveToDisk();
+    return true;
+  }
+  return false;
 }
 
 export async function getAllNamHoc() {
