@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { AdministrativeUnit, FamilyStructureStatus, HoSoFile, SinhVien, UnifiedProfileUpdatePayload } from '../../types';
+import { AdministrativeUnit, FacultyCatalogItem, FamilyStructureStatus, HoSoFile, SinhVien, UnifiedProfileUpdatePayload } from '../../types';
 import { apiService } from '../../services/apiService';
 import { profileService } from '../../services/profileService';
 import { AdministrativeAddressSelector, ErrorBanner } from '../common';
@@ -26,6 +26,7 @@ interface StudentProfileFormProps {
   isOpen: boolean;
   editingStudent: SinhVien | null;
   availableClasses: string[];
+  faculties?: FacultyCatalogItem[];
   defaultClass?: string;
   getFacultyForClass: (lop: string) => string;
   getStudentFiles: (sv: SinhVien) => HoSoFile[];
@@ -62,6 +63,7 @@ export const StudentProfileForm: React.FC<StudentProfileFormProps> = ({
   isOpen,
   editingStudent,
   availableClasses,
+  faculties = [],
   defaultClass,
   getFacultyForClass,
   getStudentFiles,
@@ -715,16 +717,25 @@ export const StudentProfileForm: React.FC<StudentProfileFormProps> = ({
                   onChange={(e) => setFormData({ ...formData, khoa: e.target.value })}
                   className={`${inputClassName} cursor-pointer`}
                 >
-                  <option value="">-- Chọn khoa chuyên ngành --</option>
-                  {SPECIALIZED_FACULTIES.map((fac) => (
-                    <option key={fac} value={fac}>
-                      {fac}
-                    </option>
-                  ))}
-                  {formData.khoa &&
-                    !(SPECIALIZED_FACULTIES as readonly string[]).includes(formData.khoa) && (
-                      <option value={formData.khoa}>{formData.khoa}</option>
-                    )}
+                  <option value="">-- Chọn khoa theo CSDL thống nhất --</option>
+                  {(() => {
+                    const active = faculties.filter((f) => f.isActive !== false).map((f) => f.name.trim()).filter(Boolean);
+                    const list = Array.from(new Set(active.length > 0 ? active : [...SPECIALIZED_FACULTIES])).sort((a, b) =>
+                      a.localeCompare(b, 'vi')
+                    );
+                    return (
+                      <>
+                        {list.map((fac) => (
+                          <option key={fac} value={fac}>
+                            {fac}
+                          </option>
+                        ))}
+                        {formData.khoa && !list.includes(formData.khoa) && (
+                          <option value={formData.khoa}>{formData.khoa}</option>
+                        )}
+                      </>
+                    );
+                  })()}
                 </select>
               </div>
             </div>

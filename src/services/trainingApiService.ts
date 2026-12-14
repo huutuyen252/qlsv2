@@ -15,6 +15,7 @@ import {
   ScoreAppeal,
   MonthStatus,
   TransactionStatus,
+  PeriodSummaryResponse,
 } from '../types/trainingPoint';
 
 import { getAuthHeaders } from './apiService';
@@ -209,6 +210,50 @@ export const trainingApiService = {
       return await res.json();
     } catch {
       return { success: false, message: 'Lỗi tải phiếu điểm sinh viên' };
+    }
+  },
+
+  async syncAttendanceToTraining(payload: {
+    month: number;
+    year: number;
+    classId?: string;
+    awardPerfectAttendance?: boolean;
+  }): Promise<{
+    success: boolean;
+    message: string;
+    data?: {
+      month: number;
+      year: number;
+      totalStudentsScanned: number;
+      createdCount: number;
+      updatedCount: number;
+      skippedCount: number;
+      syncedStudents: string[];
+    };
+  }> {
+    try {
+      const res = await authFetch(`${API_BASE}/sync-attendance`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      return await res.json();
+    } catch {
+      return { success: false, message: 'Lỗi kết nối khi đồng bộ chuyên cần từ sổ Điểm danh' };
+    }
+  },
+
+  async getPeriodSummary(params: {
+    academicYear?: string;
+    classId?: string;
+    studentCode?: string;
+  }): Promise<{ success: boolean; data?: PeriodSummaryResponse; message?: string }> {
+    try {
+      const query = buildQueryString(params);
+      const res = await authFetch(`${API_BASE}/period-summary${query}`);
+      return await res.json();
+    } catch {
+      return { success: false, message: 'Lỗi tải tổng hợp điểm rèn luyện theo quý/học kỳ/năm học' };
     }
   },
 

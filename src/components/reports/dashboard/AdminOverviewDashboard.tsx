@@ -23,6 +23,7 @@ import {
   ThiLaiHocLai,
   ThoiKhoaBieu,
   ThongBaoKiemTra,
+  FacultyCatalogItem,
 } from '../../../types';
 import { convertGradeScale, getTrainingClassification } from '../../../utils/gradeHelper';
 import { SPECIALIZED_FACULTIES } from '../../../utils/classHelper';
@@ -47,6 +48,7 @@ interface AdminOverviewDashboardProps {
   grades: Diem[];
   schedule: ThoiKhoaBieu[];
   subjects: MonHoc[];
+  faculties?: FacultyCatalogItem[];
   trainingPoints: RenLuyen[];
   retakes: ThiLaiHocLai[];
   attendanceList: DiemDanh[];
@@ -65,6 +67,7 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
   grades,
   schedule,
   subjects,
+  faculties = [],
   trainingPoints,
   retakes,
   attendanceList,
@@ -155,13 +158,19 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
   }, [schedule, filterCampus]);
 
   const availableFaculties = useMemo(() => {
-    const set = new Set<string>(SPECIALIZED_FACULTIES);
+    const set = new Set<string>();
+    const active = (faculties || []).filter((f) => f.isActive !== false).map((f) => f.name.trim()).filter(Boolean);
+    if (active.length > 0) {
+      active.forEach((f) => set.add(f));
+    } else {
+      SPECIALIZED_FACULTIES.forEach((f) => set.add(f));
+    }
     students.forEach((s) => {
       if (campusClassSet && (!s.lop || !campusClassSet.has(s.lop))) return;
       if (s.khoa) set.add(s.khoa);
     });
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
-  }, [students, campusClassSet]);
+  }, [faculties, students, campusClassSet]);
 
   const availableClasses = useMemo(() => {
     const set = new Set<string>();

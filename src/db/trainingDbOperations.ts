@@ -388,6 +388,46 @@ export function initSeedData() {
       effectiveFrom: '2025-08-01',
       isActive: true,
     },
+    {
+      id: 'CRI-CC-01',
+      policyId: 'POL-2025-2026',
+      categoryId: 'CAT_DISCIPLINE',
+      categoryCode: 'CAT_DISCIPLINE',
+      categoryName: 'Kỷ luật',
+      code: 'CC_CHUYEN_CAN',
+      name: 'Chuyên cần đi học đầy đủ trong tháng (không vắng buổi nào theo sổ Điểm danh)',
+      direction: 'ADD',
+      calculationType: 'FIXED',
+      defaultPoints: 2,
+      minPoints: 2,
+      maxPoints: 2,
+      maxOccurrencesPerMonth: 1,
+      requireNote: false,
+      requireEvidence: false,
+      requireApproval: false,
+      allowBatch: true,
+      effectiveFrom: '2025-08-01',
+      isActive: true,
+    },
+    {
+      id: 'CRI-CC-02',
+      policyId: 'POL-2025-2026',
+      categoryId: 'CAT_DISCIPLINE',
+      categoryCode: 'CAT_DISCIPLINE',
+      categoryName: 'Kỷ luật',
+      code: 'CC_VANG_CP',
+      name: 'Nghỉ học có phép (tổng hợp từ sổ Điểm danh)',
+      direction: 'SUBTRACT',
+      calculationType: 'PER_OCCURRENCE',
+      defaultPoints: -1,
+      maxOccurrencesPerMonth: 6,
+      requireNote: false,
+      requireEvidence: false,
+      requireApproval: false,
+      allowBatch: true,
+      effectiveFrom: '2025-08-01',
+      isActive: true,
+    },
 
     // Nhóm III: Hoạt động, cộng đồng & phong trào
     {
@@ -545,6 +585,7 @@ export function loadFromDisk() {
       if (Array.isArray(data.appeals)) appeals = data.appeals;
       if (Array.isArray(data.semesterSummaries)) semesterSummaries = data.semesterSummaries;
       if (Array.isArray(data.yearSummaries)) yearSummaries = data.yearSummaries;
+      ensureStandardAttendanceCriteriaInMemory();
       console.log(`[TrainingStorage] Loaded local dev store: ${policies.length} policies, ${criteria.length} criteria, ${scoreTransactions.length} transactions, ${trainingMonths.length} months`);
     } else {
       initSeedData();
@@ -553,6 +594,63 @@ export function loadFromDisk() {
     console.warn('[TrainingStorage] Error loading store, re-seeding:', err);
     initSeedData();
   }
+}
+
+export function ensureStandardAttendanceCriteriaInMemory(): boolean {
+  const existingCodes = new Set(criteria.map((c) => (c.code || '').trim().toUpperCase()));
+  const existingIds = new Set(criteria.map((c) => c.id));
+  const defaultPolicyId = policies.find((p) => p.isDefault)?.id || 'POL-2025-2026';
+  let added = false;
+
+  if (!existingCodes.has('CC_CHUYEN_CAN') && !existingIds.has('CRI-CC-01')) {
+    criteria.push({
+      id: 'CRI-CC-01',
+      policyId: defaultPolicyId,
+      categoryId: 'CAT_DISCIPLINE',
+      categoryCode: 'CAT_DISCIPLINE',
+      categoryName: 'Kỷ luật',
+      code: 'CC_CHUYEN_CAN',
+      name: 'Chuyên cần đi học đầy đủ trong tháng (không vắng buổi nào theo sổ Điểm danh)',
+      direction: 'ADD',
+      calculationType: 'FIXED',
+      defaultPoints: 2,
+      minPoints: 2,
+      maxPoints: 2,
+      maxOccurrencesPerMonth: 1,
+      requireNote: false,
+      requireEvidence: false,
+      requireApproval: false,
+      allowBatch: true,
+      effectiveFrom: '2025-08-01',
+      isActive: true,
+    });
+    added = true;
+  }
+
+  if (!existingCodes.has('CC_VANG_CP') && !existingIds.has('CRI-CC-02')) {
+    criteria.push({
+      id: 'CRI-CC-02',
+      policyId: defaultPolicyId,
+      categoryId: 'CAT_DISCIPLINE',
+      categoryCode: 'CAT_DISCIPLINE',
+      categoryName: 'Kỷ luật',
+      code: 'CC_VANG_CP',
+      name: 'Nghỉ học có phép (tổng hợp từ sổ Điểm danh)',
+      direction: 'SUBTRACT',
+      calculationType: 'PER_OCCURRENCE',
+      defaultPoints: -1,
+      maxOccurrencesPerMonth: 6,
+      requireNote: false,
+      requireEvidence: false,
+      requireApproval: false,
+      allowBatch: true,
+      effectiveFrom: '2025-08-01',
+      isActive: true,
+    });
+    added = true;
+  }
+
+  return added;
 }
 
 function buildDefaultEntityMap(): Record<TrainingEntityKey, any[]> {
@@ -653,6 +751,7 @@ export async function initTrainingEnginePersistence(options?: {
       }
     }
 
+    ensureStandardAttendanceCriteriaInMemory();
     hydratedFromPostgres = true;
     const storeMap = getEntityStoreMap();
     const loadedCounts = Object.fromEntries(
@@ -1373,6 +1472,7 @@ export async function createTransaction(data: {
   createdBy: string;
   createdByName?: string;
   autoSubmit?: boolean;
+  forceApprove?: boolean;
 }): Promise<ScoreTransaction> {
   const newTx = await runAtomicTrainingMutation(
     ['scoreTransactions', 'transactionRevisions'],
@@ -1409,7 +1509,9 @@ export async function createTransaction(data: {
       const totalPointsDelta = occurrences * pointsPerOccurrence;
       const now = new Date().toISOString();
 
-      const initialStatus: TransactionStatus = criterion.requireApproval
+      const initialStatus: TransactionStatus = data.forceApprove
+        ? 'APPROVED'
+        : criterion.requireApproval
         ? data.autoSubmit
           ? 'SUBMITTED'
           : 'DRAFT'
@@ -1440,6 +1542,13 @@ export async function createTransaction(data: {
         evidenceFileName: data.evidenceFileName,
         createdBy: data.createdBy,
         createdByName: data.createdByName || data.createdBy,
+        ...(initialStatus === 'APPROVED'
+          ? {
+              approvedBy: data.createdBy,
+              approvedByName: data.createdByName || data.createdBy,
+              approvedAt: now,
+            }
+          : {}),
         status: initialStatus,
         version: 1,
         createdAt: now,

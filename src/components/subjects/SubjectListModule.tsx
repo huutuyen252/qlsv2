@@ -1,10 +1,12 @@
 import React, { useEffect, useState, useMemo } from 'react';
-import { HocKy, MonHoc, NamHoc, SinhVien, UserRole } from '../../types';
+import { FacultyCatalogItem, HocKy, MonHoc, NamHoc, SinhVien, UserRole } from '../../types';
 import { apiService } from '../../services/apiService';
 import { isSubjectMatchingClass } from '../../utils/subjectHelper';
 import { SPECIALIZED_FACULTIES, FACULTY_KTCS } from '../../utils/classHelper';
+import { UnifiedFacultyManagerModal } from './UnifiedFacultyManagerModal';
 import {
   BookOpen,
+  Building2,
   Plus,
   Edit3,
   Trash2,
@@ -34,6 +36,7 @@ import {
 
 interface SubjectListModuleProps {
   subjects: MonHoc[];
+  faculties?: FacultyCatalogItem[];
   students?: SinhVien[];
   userRole?: UserRole;
   studentClass?: string;
@@ -48,6 +51,7 @@ interface SubjectListModuleProps {
 
 export const SubjectListModule: React.FC<SubjectListModuleProps> = ({
   subjects,
+  faculties = [],
   students = [],
   userRole = 'ADMIN',
   studentClass,
@@ -59,7 +63,9 @@ export const SubjectListModule: React.FC<SubjectListModuleProps> = ({
   onRefreshData,
   showToast,
 }) => {
+  const isAdmin = userRole === 'ADMIN';
   const isAdminOrLecturer = userRole === 'ADMIN' || userRole === 'LECTURER';
+  const [isFacultyModalOpen, setIsFacultyModalOpen] = useState(false);
 
   // Dynamic class list from students and subjects
   const classList = useMemo(() => {
@@ -90,15 +96,21 @@ export const SubjectListModule: React.FC<SubjectListModuleProps> = ({
     return Array.from(set);
   }, [academicYearsProp, subjects]);
 
-  // Dynamic faculty list (always includes the 2 specialized faculties)
+  // Unified Faculty Master DB list (Admin-managed catalog + any existing subject faculties)
   const facultyList = useMemo(() => {
-    const set = new Set<string>(SPECIALIZED_FACULTIES);
+    const set = new Set<string>();
+    const activeCatalog = faculties.filter((f) => f.isActive !== false);
+    if (activeCatalog.length > 0) {
+      activeCatalog.forEach((f) => f.name?.trim() && set.add(f.name.trim()));
+    } else {
+      SPECIALIZED_FACULTIES.forEach((f) => set.add(f));
+    }
     subjects.forEach((s) => {
       const f = s.khoaPhuTrach?.trim();
       if (f) set.add(f);
     });
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
-  }, [subjects]);
+  }, [faculties, subjects]);
 
   // Dynamic subject types
   const loaiMonList = useMemo(() => {
@@ -569,6 +581,18 @@ export const SubjectListModule: React.FC<SubjectListModuleProps> = ({
         icon={BookOpen}
         actions={
           <>
+            {isAdmin && (
+              <button
+                id="btn-manage-unified-faculties"
+                type="button"
+                onClick={() => setIsFacultyModalOpen(true)}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-800 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Building2 className="w-3.5 h-3.5" />
+                <span>Quản lý Khoa ({faculties.filter((f) => f.isActive !== false).length || facultyList.length})</span>
+              </button>
+            )}
+
             {isAdminOrLecturer && (
               <button
                 id="btn-add-subject"
@@ -1193,55 +1217,80 @@ export const SubjectListModule: React.FC<SubjectListModuleProps> = ({
               </div>
 
               <div>
-                <label htmlFor="subject-form-faculty" className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Khoa / Bộ môn phụ trách
-                </label>
-                {facultyList.length > 0 ? (
-                  <div className="flex gap-2">
-                    <select
-                      aria-label="Chọn khoa phụ trách"
-                      value={
-                        facultyList.includes(form.khoaPhuTrach)
-                          ? form.khoaPhuTrach
-                          : 'OTHER'
-                      }
-                      onChange={(e) => {
-                        if (e.target.value !== 'OTHER') {
-                          setForm({ ...form, khoaPhuTrach: e.target.value });
-                        }
-                      }}
-                      className="w-1/2 p-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100 font-medium focus:outline-none focus:border-blue-600 cursor-pointer"
+                <div className="flex items-center justify-between mb-1">
+                  <label htmlFor="subject-form-faculty" className="block font-semibold text-slate-700 dark:text-slate-300">
+                    Khoa / Bộ môn phụ trách (CSDL thống nhất)
+                  </label>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => setIsFacultyModalOpen(true)}
+                      className="text-[11px] font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
                     >
-                      <option value="">Chọn khoa</option>
-                      {facultyList.map((f) => (
-                        <option key={f} value={f}>
-                          {f}
-                        </option>
-                      ))}
-                      <option value="OTHER">Tự nhập khác...</option>
-                    </select>
-                    <input
-                      id="subject-form-faculty"
-                      type="text"
-                      value={form.khoaPhuTrach}
-                      onChange={(e) =>
-                        setForm({ ...form, khoaPhuTrach: e.target.value })
-                      }
-                      placeholder="Tên khoa/bộ môn..."
-                      className="w-1/2 p-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100 font-medium focus:outline-none focus:border-blue-600"
-                    />
+                      + Quy định danh mục Khoa
+                    </button>
+                  )}
+                </div>
+                {isAdmin ? (
+                  <div className="space-y-1.5">
+                    <div className="flex gap-2">
+                      <select
+                        aria-label="Chọn khoa phụ trách từ CSDL thống nhất"
+                        value={
+                          facultyList.includes(form.khoaPhuTrach)
+                            ? form.khoaPhuTrach
+                            : form.khoaPhuTrach
+                            ? 'OTHER'
+                            : ''
+                        }
+                        onChange={(e) => {
+                          if (e.target.value !== 'OTHER') {
+                            setForm({ ...form, khoaPhuTrach: e.target.value });
+                          }
+                        }}
+                        className="w-1/2 p-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100 font-medium focus:outline-none focus:border-blue-600 cursor-pointer"
+                      >
+                        <option value="">Chọn khoa chuẩn</option>
+                        {facultyList.map((f) => (
+                          <option key={f} value={f}>
+                            {f}
+                          </option>
+                        ))}
+                        <option value="OTHER">Admin nhập khoa mới...</option>
+                      </select>
+                      <input
+                        id="subject-form-faculty"
+                        type="text"
+                        value={form.khoaPhuTrach}
+                        onChange={(e) =>
+                          setForm({ ...form, khoaPhuTrach: e.target.value })
+                        }
+                        placeholder="Hoặc nhập tên khoa mới..."
+                        className="w-1/2 p-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100 font-medium focus:outline-none focus:border-blue-600"
+                      />
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Khoa do Admin nhập mới sẽ tự động được chuẩn hóa và đồng bộ vào CSDL Khoa thống nhất toàn hệ thống.
+                    </p>
                   </div>
                 ) : (
-                  <input
+                  <select
                     id="subject-form-faculty"
-                    type="text"
+                    aria-label="Chọn khoa phụ trách"
                     value={form.khoaPhuTrach}
-                    onChange={(e) =>
-                      setForm({ ...form, khoaPhuTrach: e.target.value })
-                    }
-                    placeholder="Tên khoa/bộ môn..."
-                    className="w-full p-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100 font-medium focus:outline-none focus:border-blue-600"
-                  />
+                    onChange={(e) => setForm({ ...form, khoaPhuTrach: e.target.value })}
+                    className="w-full p-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100 font-medium focus:outline-none focus:border-blue-600 cursor-pointer"
+                  >
+                    <option value="">-- Chọn khoa theo quy định Admin --</option>
+                    {facultyList.map((f) => (
+                      <option key={f} value={f}>
+                        {f}
+                      </option>
+                    ))}
+                    {form.khoaPhuTrach && !facultyList.includes(form.khoaPhuTrach) && (
+                      <option value={form.khoaPhuTrach}>{form.khoaPhuTrach}</option>
+                    )}
+                  </select>
                 )}
               </div>
 
@@ -1264,6 +1313,15 @@ export const SubjectListModule: React.FC<SubjectListModuleProps> = ({
           </div>
         </div>
       )}
+
+      {/* UNIFIED FACULTY MASTER DB MODAL */}
+      <UnifiedFacultyManagerModal
+        isOpen={isFacultyModalOpen}
+        faculties={faculties}
+        onClose={() => setIsFacultyModalOpen(false)}
+        onRefresh={onRefreshData}
+        showToast={showToast}
+      />
 
       {/* CONFIRM DELETE DIALOG */}
       <ConfirmDialog

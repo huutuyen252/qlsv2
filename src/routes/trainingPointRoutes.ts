@@ -23,6 +23,7 @@ import {
   updateMonthStatus,
   computeStudentMonthlyScoreReadOnly,
   ensureTrainingEngineFresh,
+  ensureStandardAttendanceCriteriaInMemory,
   registerRenLuyenSyncHandler,
   getAppeals,
   createAppeal,
@@ -37,6 +38,7 @@ import {
   getAllSinhVien,
   getSinhVienByMaSV,
   getAllRenLuyen,
+  getAllDiemDanh,
   upsertRenLuyen,
   registerTrainingStoreSyncHooks,
 } from '../db/dbOperations';
@@ -51,8 +53,18 @@ import {
   requirePortalRoles,
   PortalAuthRequest,
 } from '../middleware/portalAuth';
-import { RenLuyen } from '../types';
-import { MonthlyScoreAccount, TrainingMonth } from '../types/trainingPoint';
+import { DiemDanh, RenLuyen } from '../types';
+import {
+  MonthlyActivitySummary,
+  MonthlyAttendanceSummary,
+  MonthlyScoreAccount,
+  PeriodMonthlyBreakdownItem,
+  PeriodSemesterRollup,
+  QuarterlyScoreSummary,
+  ScoreTransaction,
+  StudentPeriodSummaryRow,
+  TrainingMonth,
+} from '../types/trainingPoint';
 
 // Decoupled adapter bridge: preserves runtime sync between core DB and Training Point store with 0 circular imports
 registerTrainingStoreSyncHooks({
@@ -152,6 +164,103 @@ const reconcileAccountWithRenLuyen = (
     totalRawScore: officialScore,
     totalOfficialScore: officialScore,
     classification,
+  };
+};
+
+const ATTENDANCE_CRITERIA_CODES = new Set([
+  'KL_VANG_KP',
+  'KL_DI_TRE',
+  'CC_VANG_CP',
+  'CC_CHUYEN_CAN',
+]);
+
+const parseDateMonthYear = (dateStr?: string): { month: number; year: number } | null => {
+  if (!dateStr) return null;
+  const isoMatch = String(dateStr).trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (isoMatch) {
+    return { year: parseInt(isoMatch[1], 10), month: parseInt(isoMatch[2], 10) };
+  }
+  const parsed = new Date(dateStr);
+  if (isNaN(parsed.getTime())) return null;
+  return { month: parsed.getMonth() + 1, year: parsed.getFullYear() };
+};
+
+const round1 = (val: number): number => Math.round(val * 10) / 10;
+
+const buildAttendanceAndActivitySummaries = (
+  studentAttendanceRecords: DiemDanh[],
+  studentTransactions: ScoreTransaction[]
+): {
+  attendanceSummary: MonthlyAttendanceSummary;
+  activitySummary: MonthlyActivitySummary;
+} => {
+  let unexcusedCount = 0;
+  let excusedCount = 0;
+  let totalMissedPeriods = 0;
+
+  const cleanRecords = studentAttendanceRecords
+    .filter((r) => (Number(r.soTietNghi) || 0) > 0)
+    .map((r) => {
+      const missed = Number(r.soTietNghi) || 0;
+      totalMissedPeriods += missed;
+      if (r.coPhep) {
+        excusedCount += 1;
+      } else {
+        unexcusedCount += 1;
+      }
+      return {
+        id: r.id,
+        maMH: r.maMH || '',
+        tenMH: r.tenMH || r.maMH || '',
+        ngay: r.ngay || '',
+        soTietNghi: missed,
+        coPhep: Boolean(r.coPhep),
+        ghiChu: r.ghiChu || undefined,
+      };
+    })
+    .sort((a, b) => (b.ngay || '').localeCompare(a.ngay || ''));
+
+  const attendanceDelta = studentTransactions
+    .filter(
+      (tx) =>
+        tx.status === 'APPROVED' &&
+        (ATTENDANCE_CRITERIA_CODES.has((tx.criterionCode || '').toUpperCase()) ||
+          (tx.note || '').includes('[SYNC-DIEMDANH:'))
+    )
+    .reduce((sum, tx) => sum + (Number(tx.totalPointsDelta) || 0), 0);
+
+  const activityTxs = studentTransactions.filter(
+    (tx) =>
+      (tx.categoryId === 'CAT_ACTIVITY' || tx.categoryCode === 'CAT_ACTIVITY') &&
+      tx.status !== 'CANCELLED' &&
+      tx.status !== 'REJECTED'
+  );
+  const approvedActivityTxs = activityTxs.filter((tx) => tx.status === 'APPROVED');
+
+  return {
+    attendanceSummary: {
+      unexcusedCount,
+      excusedCount,
+      totalMissedPeriods,
+      attendanceDelta: round1(attendanceDelta),
+      records: cleanRecords,
+    },
+    activitySummary: {
+      activityCount: activityTxs.length,
+      approvedCount: approvedActivityTxs.length,
+      approvedOccurrences: approvedActivityTxs.reduce((s, tx) => s + (Number(tx.occurrences) || 1), 0),
+      activityDelta: round1(approvedActivityTxs.reduce((s, tx) => s + (Number(tx.totalPointsDelta) || 0), 0)),
+      items: activityTxs.map((tx) => ({
+        id: tx.id,
+        criterionCode: tx.criterionCode,
+        criterionName: tx.criterionName,
+        occurredAt: tx.occurredAt,
+        occurrences: Number(tx.occurrences) || 1,
+        totalPointsDelta: Number(tx.totalPointsDelta) || 0,
+        note: tx.note,
+        status: tx.status,
+      })),
+    },
   };
 };
 
@@ -506,7 +615,10 @@ trainingPointRouter.get('/monthly-accounts', async (req: PortalAuthRequest, res:
       }
     }
 
-    const dbRenLuyen = await getAllRenLuyen(undefined, m, y);
+    const [dbRenLuyen, allAttendance] = await Promise.all([
+      getAllRenLuyen(undefined, m, y),
+      getAllDiemDanh(),
+    ]);
     const renLuyenByCode = new Map<string, RenLuyen>();
     for (const rl of dbRenLuyen) {
       if (rl.maSV) {
@@ -514,19 +626,46 @@ trainingPointRouter.get('/monthly-accounts', async (req: PortalAuthRequest, res:
       }
     }
 
-    const approvedTxs = getTransactions({ month: m, year: y, status: 'APPROVED' });
-    const studentsWithApprovedTxs = new Set(
-      approvedTxs.map((tx) => (tx.studentCode || '').trim().toLowerCase())
-    );
+    const attendanceByCode = new Map<string, DiemDanh[]>();
+    for (const att of allAttendance) {
+      const parsed = parseDateMonthYear(att.ngay);
+      if (!parsed || parsed.month !== m || parsed.year !== y || !att.maSV) continue;
+      const key = att.maSV.trim().toLowerCase();
+      const arr = attendanceByCode.get(key) || [];
+      arr.push(att);
+      attendanceByCode.set(key, arr);
+    }
+
+    const monthTxs = getTransactions({ month: m, year: y });
+    const txsByCode = new Map<string, ScoreTransaction[]>();
+    const studentsWithApprovedTxs = new Set<string>();
+    for (const tx of monthTxs) {
+      const key = (tx.studentCode || '').trim().toLowerCase();
+      if (!key) continue;
+      const arr = txsByCode.get(key) || [];
+      arr.push(tx);
+      txsByCode.set(key, arr);
+      if (tx.status === 'APPROVED') {
+        studentsWithApprovedTxs.add(key);
+      }
+    }
 
     const accounts = studentList.map((st) => {
       const baseAccount = computeStudentMonthlyScoreReadOnly(st.maSV, m, y, st.hoTen, st.lop);
       const codeKey = st.maSV.trim().toLowerCase();
-      return reconcileAccountWithRenLuyen(
+      const reconciled = reconcileAccountWithRenLuyen(
         baseAccount,
         renLuyenByCode.get(codeKey),
         studentsWithApprovedTxs.has(codeKey)
       );
+      const summaries = buildAttendanceAndActivitySummaries(
+        attendanceByCode.get(codeKey) || [],
+        txsByCode.get(codeKey) || []
+      );
+      return {
+        ...reconciled,
+        ...summaries,
+      };
     });
 
     return res.json({
@@ -561,10 +700,16 @@ trainingPointRouter.get('/student-scorecard', async (req: PortalAuthRequest, res
     const m = Number.isFinite(parsedMonth) ? parsedMonth : new Date().getMonth() + 1;
     const y = Number.isFinite(parsedYear) ? parsedYear : new Date().getFullYear();
 
-    const [studentObj, dbRecords] = await Promise.all([
+    const [studentObj, dbRecords, studentAttendance] = await Promise.all([
       getSinhVienByMaSV(studentCode),
       getAllRenLuyen(studentCode, m, y),
+      getAllDiemDanh(studentCode),
     ]);
+
+    const monthAttendance = studentAttendance.filter((att) => {
+      const parsed = parseDateMonthYear(att.ngay);
+      return parsed && parsed.month === m && parsed.year === y;
+    });
 
     const baseAccount = computeStudentMonthlyScoreReadOnly(
       studentCode,
@@ -576,7 +721,12 @@ trainingPointRouter.get('/student-scorecard', async (req: PortalAuthRequest, res
 
     const transactions = getTransactions({ studentCode, month: m, year: y });
     const hasApprovedTxs = transactions.some((tx) => tx.status === 'APPROVED');
-    const account = reconcileAccountWithRenLuyen(baseAccount, dbRecords[0], hasApprovedTxs);
+    const reconciled = reconcileAccountWithRenLuyen(baseAccount, dbRecords[0], hasApprovedTxs);
+    const summaries = buildAttendanceAndActivitySummaries(monthAttendance, transactions);
+    const account: MonthlyScoreAccount = {
+      ...reconciled,
+      ...summaries,
+    };
 
     return res.json({
       success: true,
@@ -587,6 +737,530 @@ trainingPointRouter.get('/student-scorecard', async (req: PortalAuthRequest, res
     });
   } catch (error: any) {
     return sendTrainingRouteError(res, error, 500);
+  }
+});
+
+// ==========================================
+// 3B. ĐỒNG BỘ CHUYÊN CẦN / ĐIỂM DANH VÀO ĐIỂM RÈN LUYỆN (IDEMPOTENT, TUÂN THỦ QUY CHẾ)
+// ==========================================
+trainingPointRouter.post(
+  '/sync-attendance',
+  requirePortalPermission('canEvaluateTraining'),
+  async (req: PortalAuthRequest, res: Response) => {
+    try {
+      await ensureTrainingEngineFresh();
+      ensureStandardAttendanceCriteriaInMemory();
+
+      const month = Number(req.body?.month);
+      const year = Number(req.body?.year);
+      const classId = typeof req.body?.classId === 'string' ? req.body.classId.trim() : '';
+      const awardPerfectAttendance = Boolean(req.body?.awardPerfectAttendance);
+
+      if (!Number.isInteger(month) || month < 1 || month > 12 || !Number.isInteger(year) || year < 2000 || year > 2100) {
+        return res.status(400).json({ success: false, message: 'Tháng/Năm đồng bộ điểm danh không hợp lệ.' });
+      }
+
+      const monthMeta = getTrainingMonths().find((item) => item.month === month && item.year === year);
+      if (monthMeta?.status === 'LOCKED') {
+        return res.status(400).json({
+          success: false,
+          message: `Tháng ${month}/${year} đã bị khóa sổ (LOCKED). Không thể đồng bộ điểm chuyên cần.`,
+        });
+      }
+
+      const allCriteria = getCriteria({ activeOnly: false });
+      const unexcusedCriterion = allCriteria.find((c) => c.code === 'KL_VANG_KP' || c.id === 'CRI-KL-02');
+      const excusedCriterion = allCriteria.find((c) => c.code === 'CC_VANG_CP' || c.id === 'CRI-CC-02');
+      const perfectCriterion = allCriteria.find((c) => c.code === 'CC_CHUYEN_CAN' || c.id === 'CRI-CC-01');
+
+      if (!unexcusedCriterion || !excusedCriterion) {
+        return res.status(400).json({
+          success: false,
+          message: 'Không tìm thấy bộ tiêu chí chuyên cần (KL_VANG_KP / CC_VANG_CP) trong quy chế hiện hành.',
+        });
+      }
+
+      const [allStudents, allAttendance] = await Promise.all([
+        getAllSinhVien(),
+        getAllDiemDanh(),
+      ]);
+
+      const scopedStudents = classId
+        ? allStudents.filter((s) => (s.lop || '').trim().toLowerCase() === classId.toLowerCase())
+        : allStudents;
+
+      const attByStudent = new Map<string, DiemDanh[]>();
+      for (const rec of allAttendance) {
+        const parsed = parseDateMonthYear(rec.ngay);
+        if (!parsed || parsed.month !== month || parsed.year !== year || !rec.maSV) continue;
+        const key = rec.maSV.trim().toLowerCase();
+        const arr = attByStudent.get(key) || [];
+        arr.push(rec);
+        attByStudent.set(key, arr);
+      }
+
+      const mm = String(month).padStart(2, '0');
+      const actor = req.authUser?.username || 'admin';
+      const actorName = req.authUser?.fullName || actor;
+      const semester = month >= 8 ? 'HK1' : 'HK2';
+      const academicYear = month >= 8 ? `${year}-${year + 1}` : `${year - 1}-${year}`;
+      const occurredAt = `${year}-${mm}-28 17:00`;
+
+      let createdCount = 0;
+      let updatedCount = 0;
+      let skippedCount = 0;
+      const syncedStudents: string[] = [];
+
+      const syncOneKind = async (params: {
+        student: { maSV: string; hoTen: string; lop: string };
+        marker: string;
+        targetOccurrences: number;
+        criterion: { id: string; maxOccurrencesPerMonth?: number };
+        noteText: string;
+        existingMonthTxs: ScoreTransaction[];
+      }) => {
+        const cappedOccurrences =
+          params.criterion.maxOccurrencesPerMonth && params.targetOccurrences > 0
+            ? Math.min(params.targetOccurrences, params.criterion.maxOccurrencesPerMonth)
+            : params.targetOccurrences;
+
+        const existing = params.existingMonthTxs.filter(
+          (tx) =>
+            tx.status !== 'CANCELLED' &&
+            tx.status !== 'REJECTED' &&
+            (tx.note || '').includes(params.marker)
+        );
+
+        if (cappedOccurrences <= 0) {
+          for (const oldTx of existing) {
+            await cancelTransaction(oldTx.id, actor, 'Cập nhật lại dữ liệu đồng bộ điểm danh', false);
+            updatedCount += 1;
+          }
+          return;
+        }
+
+        const alreadyExact = existing.find(
+          (tx) => tx.status === 'APPROVED' && Number(tx.occurrences) === cappedOccurrences
+        );
+        if (alreadyExact && existing.length === 1) {
+          skippedCount += 1;
+          return;
+        }
+
+        for (const oldTx of existing) {
+          await cancelTransaction(oldTx.id, actor, 'Cập nhật lại số buổi vắng từ sổ Điểm danh', false);
+        }
+
+        await createTransaction({
+          studentCode: params.student.maSV,
+          studentName: params.student.hoTen,
+          classId: params.student.lop || 'Chưa phân lớp',
+          month,
+          year,
+          semester,
+          academicYear,
+          criterionId: params.criterion.id,
+          occurredAt,
+          occurrences: cappedOccurrences,
+          note: `${params.marker} ${params.noteText}`,
+          createdBy: actor,
+          createdByName: actorName,
+          forceApprove: true,
+        });
+
+        if (existing.length > 0) {
+          updatedCount += 1;
+        } else {
+          createdCount += 1;
+        }
+        syncedStudents.push(params.student.maSV);
+      };
+
+      for (const st of scopedStudents) {
+        const codeKey = st.maSV.trim().toLowerCase();
+        const records = (attByStudent.get(codeKey) || []).filter((r) => (Number(r.soTietNghi) || 0) > 0);
+        const unexcusedCount = records.filter((r) => !r.coPhep).length;
+        const excusedCount = records.filter((r) => Boolean(r.coPhep)).length;
+        const totalMissedPeriods = records.reduce((s, r) => s + (Number(r.soTietNghi) || 0), 0);
+
+        const existingMonthTxs = getTransactions({ studentCode: st.maSV, month, year });
+
+        await syncOneKind({
+          student: st,
+          marker: `[SYNC-DIEMDANH:${year}-${mm}:UNEXCUSED]`,
+          targetOccurrences: unexcusedCount,
+          criterion: unexcusedCriterion,
+          noteText: `Đồng bộ điểm danh tháng ${month}/${year}: ${unexcusedCount} buổi vắng không phép (${totalMissedPeriods} tiết nghỉ).`,
+          existingMonthTxs,
+        });
+
+        await syncOneKind({
+          student: st,
+          marker: `[SYNC-DIEMDANH:${year}-${mm}:EXCUSED]`,
+          targetOccurrences: excusedCount,
+          criterion: excusedCriterion,
+          noteText: `Đồng bộ điểm danh tháng ${month}/${year}: ${excusedCount} buổi nghỉ có phép.`,
+          existingMonthTxs,
+        });
+
+        if (perfectCriterion) {
+          const shouldAwardPerfect = awardPerfectAttendance && unexcusedCount === 0 && excusedCount === 0;
+          await syncOneKind({
+            student: st,
+            marker: `[SYNC-DIEMDANH:${year}-${mm}:PERFECT]`,
+            targetOccurrences: shouldAwardPerfect ? 1 : 0,
+            criterion: perfectCriterion,
+            noteText: `Chuyên cần đầy đủ tháng ${month}/${year} (0 buổi vắng theo sổ Điểm danh).`,
+            existingMonthTxs,
+          });
+        }
+      }
+
+      return res.json({
+        success: true,
+        message: `Đã đồng bộ chuyên cần tháng ${month}/${year}: thêm mới ${createdCount}, cập nhật ${updatedCount}, giữ nguyên ${skippedCount} mục đã khớp.`,
+        data: {
+          month,
+          year,
+          classId: classId || 'ALL',
+          totalStudentsScanned: scopedStudents.length,
+          createdCount,
+          updatedCount,
+          skippedCount,
+          syncedStudents: Array.from(new Set(syncedStudents)),
+        },
+      });
+    } catch (error: any) {
+      return sendTrainingRouteError(res, error, 400, 'Lỗi khi đồng bộ chuyên cần từ sổ Điểm danh.');
+    }
+  }
+);
+
+// ==========================================
+// 3C. TỔNG HỢP ĐIỂM THEO THÁNG · QUÝ (Q1-Q4) · HỌC KỲ (HK1/HK2) · NĂM HỌC (100% READ-ONLY)
+// ==========================================
+trainingPointRouter.get('/period-summary', async (req: PortalAuthRequest, res: Response) => {
+  try {
+    await ensureTrainingEngineFresh();
+
+    const now = new Date();
+    const defaultStartYear = now.getMonth() + 1 >= 8 ? now.getFullYear() : now.getFullYear() - 1;
+    const defaultAcademicYear = `${defaultStartYear}-${defaultStartYear + 1}`;
+    const requestedYear = cleanQueryParam(req.query.academicYear) || defaultAcademicYear;
+    const classId = cleanQueryParam(req.query.classId);
+    const studentCode = cleanQueryParam(req.query.studentCode);
+
+    const yearMatch = requestedYear.match(/^(\d{4})-(\d{4})$/);
+    if (!yearMatch) {
+      return res.status(400).json({
+        success: false,
+        message: 'Định dạng năm học không hợp lệ (ví dụ: 2025-2026).',
+      });
+    }
+    const startYear = parseInt(yearMatch[1], 10);
+    const endYear = parseInt(yearMatch[2], 10);
+
+    const isStudent = req.authUser?.role === 'STUDENT';
+    const ownCode = (req.authUser?.studentCode || req.authUser?.username || '').trim().toLowerCase();
+
+    const [allStudents, allRenLuyen, allAttendance] = await Promise.all([
+      getAllSinhVien(),
+      getAllRenLuyen(),
+      getAllDiemDanh(),
+    ]);
+
+    let studentList = allStudents;
+    if (isStudent) {
+      studentList = studentList.filter((s) => s.maSV.trim().toLowerCase() === ownCode);
+    } else {
+      if (classId) {
+        const targetClass = classId.toLowerCase();
+        studentList = studentList.filter((s) => (s.lop || '').trim().toLowerCase() === targetClass);
+      }
+      if (studentCode) {
+        const targetCode = studentCode.toLowerCase();
+        studentList = studentList.filter((s) => s.maSV.trim().toLowerCase() === targetCode);
+      }
+    }
+
+    const storedMonths = getTrainingMonths();
+    const allTransactions = getTransactions();
+
+    // Collect available academic years dynamically
+    const availableYearsSet = new Set<string>([defaultAcademicYear, requestedYear]);
+    storedMonths.forEach((m) => m.academicYear && availableYearsSet.add(m.academicYear));
+    allRenLuyen.forEach((r) => {
+      const m = Number(r.thang);
+      const y = Number(r.nam);
+      if (r.namHoc) availableYearsSet.add(r.namHoc);
+      else if (m >= 1 && m <= 12 && y >= 2000) {
+        availableYearsSet.add(m >= 8 ? `${y}-${y + 1}` : `${y - 1}-${y}`);
+      }
+    });
+    allTransactions.forEach((tx) => tx.academicYear && availableYearsSet.add(tx.academicYear));
+
+    // Academic year month schedule: HK1 (T8-T12 startYear), HK2 (T1-T7 endYear)
+    const academicMonthSlots: Array<{
+      month: number;
+      year: number;
+      semester: 'HK1' | 'HK2';
+      quarterKey: 'Q3' | 'Q4' | 'Q1' | 'Q2';
+    }> = [
+      { month: 8, year: startYear, semester: 'HK1', quarterKey: 'Q3' },
+      { month: 9, year: startYear, semester: 'HK1', quarterKey: 'Q3' },
+      { month: 10, year: startYear, semester: 'HK1', quarterKey: 'Q4' },
+      { month: 11, year: startYear, semester: 'HK1', quarterKey: 'Q4' },
+      { month: 12, year: startYear, semester: 'HK1', quarterKey: 'Q4' },
+      { month: 1, year: endYear, semester: 'HK2', quarterKey: 'Q1' },
+      { month: 2, year: endYear, semester: 'HK2', quarterKey: 'Q1' },
+      { month: 3, year: endYear, semester: 'HK2', quarterKey: 'Q1' },
+      { month: 4, year: endYear, semester: 'HK2', quarterKey: 'Q2' },
+      { month: 5, year: endYear, semester: 'HK2', quarterKey: 'Q2' },
+      { month: 6, year: endYear, semester: 'HK2', quarterKey: 'Q2' },
+      { month: 7, year: endYear, semester: 'HK2', quarterKey: 'Q2' },
+    ];
+
+    const storedMonthMap = new Map<string, TrainingMonth>();
+    for (const tm of storedMonths) {
+      storedMonthMap.set(`${tm.year}-${tm.month}`, tm);
+    }
+
+    const renLuyenMap = new Map<string, RenLuyen>();
+    for (const rl of allRenLuyen) {
+      if (!rl.maSV || !rl.thang || !rl.nam) continue;
+      renLuyenMap.set(`${rl.maSV.trim().toLowerCase()}|${rl.nam}-${rl.thang}`, rl);
+    }
+
+    const attMap = new Map<string, DiemDanh[]>();
+    for (const att of allAttendance) {
+      const parsed = parseDateMonthYear(att.ngay);
+      if (!parsed || !att.maSV) continue;
+      const key = `${att.maSV.trim().toLowerCase()}|${parsed.year}-${parsed.month}`;
+      const arr = attMap.get(key) || [];
+      arr.push(att);
+      attMap.set(key, arr);
+    }
+
+    const txMap = new Map<string, ScoreTransaction[]>();
+    for (const tx of allTransactions) {
+      const key = `${(tx.studentCode || '').trim().toLowerCase()}|${tx.year}-${tx.month}`;
+      const arr = txMap.get(key) || [];
+      arr.push(tx);
+      txMap.set(key, arr);
+    }
+
+    const aggregateMonths = (items: PeriodMonthlyBreakdownItem[]) => {
+      const active = items.filter((it) => it.hasData && it.totalOfficialScore !== null);
+      const count = active.length;
+      const totalUnexcused = items.reduce((s, it) => s + it.unexcusedCount, 0);
+      const totalExcused = items.reduce((s, it) => s + it.excusedCount, 0);
+      const totalMissedPeriods = items.reduce((s, it) => s + it.totalMissedPeriods, 0);
+      const totalActivities = items.reduce((s, it) => s + it.activityCount, 0);
+
+      if (count === 0) {
+        return {
+          monthsCount: 0,
+          averageScore: null as number | null,
+          avgStudy: null as number | null,
+          avgAttendanceDiscipline: null as number | null,
+          avgActivity: null as number | null,
+          totalUnexcused,
+          totalExcused,
+          totalMissedPeriods,
+          totalActivities,
+          classification: 'Chưa có dữ liệu',
+        };
+      }
+
+      const avgScore = Math.min(
+        100,
+        Math.max(0, round1(active.reduce((s, it) => s + (it.totalOfficialScore || 0), 0) / count))
+      );
+      const avgStudy = round1(active.reduce((s, it) => s + (it.cat1Recognized || 0), 0) / count);
+      const avgAttendanceDiscipline = round1(active.reduce((s, it) => s + (it.cat2Recognized || 0), 0) / count);
+      const avgActivity = round1(active.reduce((s, it) => s + (it.cat3Recognized || 0), 0) / count);
+
+      return {
+        monthsCount: count,
+        averageScore: avgScore,
+        avgStudy,
+        avgAttendanceDiscipline,
+        avgActivity,
+        totalUnexcused,
+        totalExcused,
+        totalMissedPeriods,
+        totalActivities,
+        classification: classifyTrainingScore(avgScore),
+      };
+    };
+
+    const quarterDefs: Array<{
+      quarterKey: 'Q3' | 'Q4' | 'Q1' | 'Q2';
+      label: string;
+      monthsLabel: string;
+      semester: 'HK1' | 'HK2';
+    }> = [
+      { quarterKey: 'Q3', label: `Quý 3 (${startYear})`, monthsLabel: `T8–T9/${startYear}`, semester: 'HK1' },
+      { quarterKey: 'Q4', label: `Quý 4 (${startYear})`, monthsLabel: `T10–T12/${startYear}`, semester: 'HK1' },
+      { quarterKey: 'Q1', label: `Quý 1 (${endYear})`, monthsLabel: `T1–T3/${endYear}`, semester: 'HK2' },
+      { quarterKey: 'Q2', label: `Quý 2 (${endYear})`, monthsLabel: `T4–T7/${endYear}`, semester: 'HK2' },
+    ];
+
+    const rows: StudentPeriodSummaryRow[] = studentList.map((st) => {
+      const codeKey = st.maSV.trim().toLowerCase();
+      let isOfficerAny = false;
+      let officerRoleName: string | undefined;
+
+      const months: PeriodMonthlyBreakdownItem[] = academicMonthSlots.map((slot) => {
+        const ymKey = `${slot.year}-${slot.month}`;
+        const studentYmKey = `${codeKey}|${ymKey}`;
+        const tm = storedMonthMap.get(ymKey);
+        const rl = renLuyenMap.get(studentYmKey);
+        const txs = txMap.get(studentYmKey) || [];
+        const atts = attMap.get(studentYmKey) || [];
+
+        const hasApprovedTxs = txs.some((tx) => tx.status === 'APPROVED');
+        const hasAnyRelevantTx = txs.some((tx) => tx.status === 'APPROVED' || tx.status === 'SUBMITTED');
+        const hasAppliedMonth = Boolean(tm && tm.isApplied !== false);
+        const hasData = Boolean(rl || hasAnyRelevantTx || hasAppliedMonth);
+
+        const { attendanceSummary, activitySummary } = buildAttendanceAndActivitySummaries(atts, txs);
+
+        if (!hasData) {
+          return {
+            month: slot.month,
+            year: slot.year,
+            semester: slot.semester,
+            quarterKey: slot.quarterKey,
+            hasData: false,
+            cat1Recognized: null,
+            cat2Recognized: null,
+            cat3Recognized: null,
+            totalOfficialScore: null,
+            classification: 'Chưa có dữ liệu',
+            unexcusedCount: attendanceSummary.unexcusedCount,
+            excusedCount: attendanceSummary.excusedCount,
+            totalMissedPeriods: attendanceSummary.totalMissedPeriods,
+            attendanceDelta: attendanceSummary.attendanceDelta,
+            activityCount: activitySummary.activityCount,
+            activityDelta: activitySummary.activityDelta,
+            monthStatus: tm?.status,
+          };
+        }
+
+        const baseAcc = computeStudentMonthlyScoreReadOnly(st.maSV, slot.month, slot.year, st.hoTen, st.lop);
+        const reconciled = reconcileAccountWithRenLuyen(baseAcc, rl, hasApprovedTxs);
+        if (reconciled.isOfficer) {
+          isOfficerAny = true;
+          if (!officerRoleName && reconciled.officerRoleName) {
+            officerRoleName = reconciled.officerRoleName;
+          }
+        }
+
+        return {
+          month: slot.month,
+          year: slot.year,
+          semester: slot.semester,
+          quarterKey: slot.quarterKey,
+          hasData: true,
+          cat1Recognized: reconciled.cat1Recognized,
+          cat2Recognized: reconciled.cat2Recognized,
+          cat3Recognized: reconciled.cat3Recognized,
+          totalOfficialScore: reconciled.totalOfficialScore,
+          classification: reconciled.classification,
+          unexcusedCount: attendanceSummary.unexcusedCount,
+          excusedCount: attendanceSummary.excusedCount,
+          totalMissedPeriods: attendanceSummary.totalMissedPeriods,
+          attendanceDelta: attendanceSummary.attendanceDelta,
+          activityCount: activitySummary.activityCount,
+          activityDelta: activitySummary.activityDelta,
+          monthStatus: tm?.status || 'OPEN',
+        };
+      });
+
+      const quarters: QuarterlyScoreSummary[] = quarterDefs.map((qd) => {
+        const qMonths = months.filter((m) => m.quarterKey === qd.quarterKey);
+        const agg = aggregateMonths(qMonths);
+        return {
+          quarterKey: qd.quarterKey,
+          label: qd.label,
+          monthsLabel: qd.monthsLabel,
+          semester: qd.semester,
+          ...agg,
+        };
+      });
+
+      const hk1Agg = aggregateMonths(months.filter((m) => m.semester === 'HK1'));
+      const hk2Agg = aggregateMonths(months.filter((m) => m.semester === 'HK2'));
+
+      const hk1Summary: PeriodSemesterRollup = {
+        semester: 'HK1',
+        label: `Học kỳ 1 (${requestedYear})`,
+        ...hk1Agg,
+      };
+      const hk2Summary: PeriodSemesterRollup = {
+        semester: 'HK2',
+        label: `Học kỳ 2 (${requestedYear})`,
+        ...hk2Agg,
+      };
+
+      const activeSemesters = [hk1Summary, hk2Summary].filter((s) => s.monthsCount > 0 && s.averageScore !== null);
+      const allYearAgg = aggregateMonths(months);
+      const yearAvgScore =
+        activeSemesters.length === 0
+          ? null
+          : Math.min(
+              100,
+              Math.max(
+                0,
+                round1(
+                  activeSemesters.reduce((sum, s) => sum + (s.averageScore || 0), 0) / activeSemesters.length
+                )
+              )
+            );
+
+      return {
+        studentCode: st.maSV,
+        studentName: st.hoTen,
+        classId: st.lop || 'Chưa phân lớp',
+        isOfficer: isOfficerAny,
+        officerRoleName,
+        academicYear: requestedYear,
+        months,
+        quarters,
+        semesters: {
+          HK1: hk1Summary,
+          HK2: hk2Summary,
+        },
+        yearSummary: {
+          semestersCount: activeSemesters.length,
+          monthsCount: allYearAgg.monthsCount,
+          averageScore: yearAvgScore,
+          avgStudy: allYearAgg.avgStudy,
+          avgAttendanceDiscipline: allYearAgg.avgAttendanceDiscipline,
+          avgActivity: allYearAgg.avgActivity,
+          totalUnexcused: allYearAgg.totalUnexcused,
+          totalExcused: allYearAgg.totalExcused,
+          totalMissedPeriods: allYearAgg.totalMissedPeriods,
+          totalActivities: allYearAgg.totalActivities,
+          classification: yearAvgScore !== null ? classifyTrainingScore(yearAvgScore) : 'Chưa có dữ liệu',
+        },
+      };
+    });
+
+    const availableAcademicYears = Array.from(availableYearsSet).sort((a, b) => b.localeCompare(a));
+
+    return res.json({
+      success: true,
+      data: {
+        academicYear: requestedYear,
+        availableAcademicYears,
+        students: rows,
+        total: rows.length,
+      },
+    });
+  } catch (error: any) {
+    return sendTrainingRouteError(res, error, 500, 'Lỗi khi tổng hợp điểm rèn luyện theo tháng/quý/học kỳ/năm học.');
   }
 });
 

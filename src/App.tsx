@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { User, CreateUserPayload, UpdateUserPayload, SinhVien, Diem, RenLuyen, ThoiKhoaBieu, ThiLaiHocLai, UserRole, UserPermission, GpaSummary, MonHoc, HocKy, NamHoc } from './types';
+import { User, CreateUserPayload, UpdateUserPayload, SinhVien, Diem, RenLuyen, ThoiKhoaBieu, ThiLaiHocLai, UserRole, UserPermission, GpaSummary, MonHoc, HocKy, NamHoc, FacultyCatalogItem } from './types';
 import { apiService, clearAuthToken, getAuthToken } from './services/apiService';
 import {
   clientSyncService,
@@ -197,6 +197,7 @@ export default function App() {
   const [retakes, setRetakes] = useState<ThiLaiHocLai[]>([]);
   const [semesters, setSemesters] = useState<HocKy[]>([]);
   const [academicYears, setAcademicYears] = useState<NamHoc[]>([]);
+  const [faculties, setFaculties] = useState<FacultyCatalogItem[]>([]);
   const [isLoadingData, setIsLoadingData] = useState<boolean>(false);
   const [dataLoadError, setDataLoadError] = useState<string | null>(null);
   const [confirmState, setConfirmState] = useState<{
@@ -498,6 +499,7 @@ export default function App() {
         resTl,
         resSemesters,
         resAcademicYears,
+        resFaculties,
       ] = await Promise.all([
         apiService.getSubjects(),
         apiService.getStudents(),
@@ -507,6 +509,7 @@ export default function App() {
         apiService.getRetakes(),
         apiService.getSemesters(),
         apiService.getAcademicYears(),
+        apiService.getFaculties(),
       ]);
 
       if (resSub.success) setSubjects(Array.isArray(resSub.data) ? resSub.data : []);
@@ -517,6 +520,7 @@ export default function App() {
       if (resTl.success) setRetakes(Array.isArray(resTl.data) ? resTl.data : []);
       if (resSemesters.success) setSemesters(Array.isArray(resSemesters.data) ? resSemesters.data : []);
       if (resAcademicYears.success) setAcademicYears(Array.isArray(resAcademicYears.data) ? resAcademicYears.data : []);
+      if (resFaculties.success) setFaculties(Array.isArray(resFaculties.data) ? resFaculties.data : []);
       if (resSemesters.success || resAcademicYears.success) {
         setActiveSemester(
           getAcademicPeriod(
@@ -1134,6 +1138,7 @@ export default function App() {
                 currentUser={currentUser}
                 users={users}
                 students={students}
+                faculties={faculties}
                 onCreateUser={handleCreateUser}
                 onUpdateUser={handleUpdateUser}
                 onUpdateRole={handleUpdateUserRole}
@@ -1181,7 +1186,11 @@ export default function App() {
             )}
 
             {currentView !== 'users' && adminSubTab === 'admin-catalogs' && (
-              <AdminCatalogsModule showToast={showToast} />
+              <AdminCatalogsModule
+                showToast={showToast}
+                faculties={faculties}
+                onRefreshAllData={loadAllData}
+              />
             )}
 
             {currentView !== 'users' && adminSubTab === 'admin-auditlogs' && (
@@ -1257,6 +1266,7 @@ export default function App() {
                       grades={filteredGrades}
                       schedule={filteredSchedule}
                       subjects={subjects}
+                      faculties={faculties}
                       trainingPoints={filteredTrainingPoints}
                       retakes={filteredRetakes}
                       onSwitchView={handleNavigate}
@@ -1286,6 +1296,7 @@ export default function App() {
                         grades={filteredGrades}
                         schedule={filteredSchedule}
                         subjects={subjects}
+                        faculties={faculties}
                         trainingPoints={filteredTrainingPoints}
                         retakes={filteredRetakes}
                         onSwitchView={handleNavigate}
@@ -1301,6 +1312,7 @@ export default function App() {
                   {currentView === 'subjects' && (
                     <SubjectListModule
                       subjects={subjects}
+                      faculties={faculties}
                       students={students}
                       userRole={currentUser?.role || 'STUDENT'}
                       studentClass={studentClass}
@@ -1319,6 +1331,7 @@ export default function App() {
                     currentView === 'students-quality') && (
                     <StudentProfileModule
                       students={filteredStudents}
+                      faculties={faculties}
                       grades={filteredGrades}
                       trainingPoints={filteredTrainingPoints}
                       retakes={filteredRetakes}

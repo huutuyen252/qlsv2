@@ -14,6 +14,7 @@ import {
   StudentBuilderRow,
   StudentListSortBy,
   StudentFullProfileResponse,
+  FacultyCatalogItem,
 } from '../../types';
 import { apiService } from '../../services/apiService';
 import { profileService, ProfileCatalogsBundle } from '../../services/profileService';
@@ -142,6 +143,7 @@ interface FilterChipItem {
 
 interface StudentProfileModuleProps {
   students: SinhVien[];
+  faculties?: FacultyCatalogItem[];
   grades?: Diem[];
   trainingPoints?: RenLuyen[];
   retakes?: ThiLaiHocLai[];
@@ -164,6 +166,7 @@ interface StudentProfileModuleProps {
 
 export const StudentProfileModule: React.FC<StudentProfileModuleProps> = ({
   students,
+  faculties = [],
   grades = [],
   trainingPoints = [],
   retakes = [],
@@ -2612,6 +2615,7 @@ export const StudentProfileModule: React.FC<StudentProfileModuleProps> = ({
         isOpen={isAddModalOpen}
         editingStudent={editingStudent}
         availableClasses={availableClasses}
+        faculties={faculties}
         defaultClass={defaultFormClass}
         getFacultyForClass={getFacultyForClass}
         getStudentFiles={getStudentFiles}

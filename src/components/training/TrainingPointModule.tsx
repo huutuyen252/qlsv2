@@ -22,7 +22,12 @@ import {
   BookOpen,
   Download,
   Pencil,
+  CalendarRange,
+  ClipboardCheck,
+  RefreshCw,
+  Sparkles,
 } from 'lucide-react';
+import { TrainingPeriodSummaryView } from './TrainingPeriodSummaryView';
 
 import { SinhVien, UserRole, User, RenLuyen } from '../../types';
 import {
@@ -154,10 +159,13 @@ export const TrainingPointModule: React.FC<TrainingPointModuleProps> = ({
   loadError = null,
   onRetryLoad,
 }) => {
-  type TabKey = 'CLASS_BOARD' | 'STUDENT_PORTAL' | 'APPROVAL' | 'OFFICERS' | 'POLICY' | 'APPEALS';
+  type TabKey = 'CLASS_BOARD' | 'STUDENT_PORTAL' | 'PERIOD_SUMMARY' | 'APPROVAL' | 'OFFICERS' | 'POLICY' | 'APPEALS';
   const isStudentRole = userRole === 'STUDENT';
   const isAdmin = userRole === 'ADMIN';
   const isAdminOrLecturer = userRole === 'ADMIN' || userRole === 'LECTURER';
+  const [isSyncAttendanceModalOpen, setIsSyncAttendanceModalOpen] = useState<boolean>(false);
+  const [awardPerfectAttendance, setAwardPerfectAttendance] = useState<boolean>(false);
+  const [isSyncingAttendance, setIsSyncingAttendance] = useState<boolean>(false);
 
   const [activeTab, setActiveTab] = useState<TabKey>(isStudentRole ? 'STUDENT_PORTAL' : 'CLASS_BOARD');
 
@@ -1121,8 +1129,11 @@ export const TrainingPointModule: React.FC<TrainingPointModuleProps> = ({
           { key: 'role', header: 'Chức vụ', kind: 'text', align: 'left', minWidth: 14, maxWidth: 22, getValue: (a) => (a.isOfficer ? a.officerRoleName || 'Cán bộ lớp' : 'Sinh viên') },
           { key: 'totalBasePoints', header: 'Điểm nền', kind: 'number', align: 'right', numFmt: '0.0', minWidth: 11, maxWidth: 13, getValue: (a) => a.totalBasePoints },
           { key: 'cat1Recognized', header: 'Nội dung I\nHọc tập (/35)', kind: 'number', align: 'right', numFmt: '0.0', minWidth: 13, maxWidth: 16, getValue: (a) => a.cat1Recognized },
-          { key: 'cat2Recognized', header: 'Nội dung II\nKỷ luật (/35)', kind: 'number', align: 'right', numFmt: '0.0', minWidth: 13, maxWidth: 16, getValue: (a) => a.cat2Recognized },
+          { key: 'cat2Recognized', header: 'Nội dung II\nKỷ luật & Chuyên cần (/35)', kind: 'number', align: 'right', numFmt: '0.0', minWidth: 15, maxWidth: 18, getValue: (a) => a.cat2Recognized },
+          { key: 'unexcusedCount', header: 'Vắng KP\n(buổi)', kind: 'number', align: 'center', minWidth: 9, maxWidth: 11, getValue: (a) => a.attendanceSummary?.unexcusedCount ?? 0 },
+          { key: 'excusedCount', header: 'Vắng CP\n(buổi)', kind: 'number', align: 'center', minWidth: 9, maxWidth: 11, getValue: (a) => a.attendanceSummary?.excusedCount ?? 0 },
           { key: 'cat3Recognized', header: 'Nội dung III\nHoạt động (/30)', kind: 'number', align: 'right', numFmt: '0.0', minWidth: 14, maxWidth: 17, getValue: (a) => a.cat3Recognized },
+          { key: 'activityCount', header: 'Số lượt\nhoạt động', kind: 'number', align: 'center', minWidth: 10, maxWidth: 12, getValue: (a) => a.activitySummary?.activityCount ?? 0 },
           { key: 'totalOfficialScore', header: 'Tổng điểm\n(/100)', kind: 'number', align: 'right', numFmt: '0.0', minWidth: 12, maxWidth: 14, getValue: (a) => a.totalOfficialScore },
           { key: 'classification', header: 'Xếp loại', kind: 'text', align: 'center', minWidth: 13, maxWidth: 18, getValue: (a) => a.classification || '' },
           { key: 'monthStatus', header: 'Trạng thái', kind: 'text', align: 'center', minWidth: 13, maxWidth: 18, getValue: (a) => a.monthStatus || '' },
@@ -1132,6 +1143,25 @@ export const TrainingPointModule: React.FC<TrainingPointModuleProps> = ({
       showToast('Đã xuất tệp Excel bảng điểm rèn luyện.');
     } catch {
       showToast('Không thể xuất tệp Excel bảng điểm rèn luyện.');
+    }
+  };
+
+  const handleSyncAttendance = async () => {
+    setIsSyncingAttendance(true);
+    try {
+      const res = await trainingApiService.syncAttendanceToTraining({
+        month: selectedMonth,
+        year: selectedYear,
+        classId: selectedClass || undefined,
+        awardPerfectAttendance,
+      });
+      showToast(res.message);
+      if (res.success) {
+        setIsSyncAttendanceModalOpen(false);
+        await loadData();
+      }
+    } finally {
+      setIsSyncingAttendance(false);
     }
   };
 
@@ -1190,6 +1220,17 @@ export const TrainingPointModule: React.FC<TrainingPointModuleProps> = ({
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Cộng / Trừ điểm</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsSyncAttendanceModalOpen(true)}
+                  disabled={currentMonthObj.status === 'LOCKED'}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 rounded text-xs font-semibold border border-emerald-300 dark:border-emerald-800 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+                  title="Đồng bộ dữ liệu điểm danh chuyên cần vào điểm rèn luyện tháng"
+                >
+                  <ClipboardCheck className="w-3.5 h-3.5" />
+                  <span>Đồng bộ Điểm danh</span>
                 </button>
 
                 <button
@@ -1330,7 +1371,22 @@ export const TrainingPointModule: React.FC<TrainingPointModuleProps> = ({
             }`}
           >
             <UserIcon className="w-3.5 h-3.5" />
-            <span>{isStudentRole ? 'Điểm rèn luyện cá nhân' : 'Chi tiết cá nhân'}</span>
+            <span>{isStudentRole ? 'Chi tiết tháng cá nhân' : 'Chi tiết cá nhân'}</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'PERIOD_SUMMARY'}
+            onClick={() => setActiveTab('PERIOD_SUMMARY')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'PERIOD_SUMMARY'
+                ? 'bg-blue-700 text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <CalendarRange className="w-3.5 h-3.5" />
+            <span>Tổng hợp Quý · HK · Năm học</span>
           </button>
 
           {isAdminOrLecturer && (
@@ -1432,7 +1488,7 @@ export const TrainingPointModule: React.FC<TrainingPointModuleProps> = ({
                           <th className="py-2.5 px-3">Lớp & Vai trò</th>
                           <th className="py-2.5 px-3 text-center">Nền</th>
                           <th className="py-2.5 px-3">I: Học tập (/35)</th>
-                          <th className="py-2.5 px-3">II: Kỷ luật (/35)</th>
+                          <th className="py-2.5 px-3">II: Kỷ luật & Chuyên cần (/35)</th>
                           <th className="py-2.5 px-3">III: Hoạt động (/30)</th>
                           <th className="py-2.5 px-3 text-center">Tổng điểm</th>
                           <th className="py-2.5 px-3 text-center">Xếp loại</th>
@@ -1488,7 +1544,7 @@ export const TrainingPointModule: React.FC<TrainingPointModuleProps> = ({
                                 />
                               </div>
                             </td>
-                            <td className="py-2.5 px-3 min-w-[120px]">
+                            <td className="py-2.5 px-3 min-w-[145px]">
                               <div className="flex items-center justify-between text-[11px] font-mono tabular-nums mb-1">
                                 <span className="font-semibold text-slate-900 dark:text-slate-100">
                                   {acc.cat2Recognized}/35
@@ -1503,8 +1559,21 @@ export const TrainingPointModule: React.FC<TrainingPointModuleProps> = ({
                                   style={{ width: `${Math.min(100, (acc.cat2Recognized / 35) * 100)}%` }}
                                 />
                               </div>
+                              <div className="mt-1 text-[10px] font-mono text-slate-500 dark:text-slate-400 flex items-center justify-between">
+                                {acc.attendanceSummary &&
+                                (acc.attendanceSummary.unexcusedCount > 0 || acc.attendanceSummary.excusedCount > 0) ? (
+                                  <>
+                                    <span className={acc.attendanceSummary.unexcusedCount > 0 ? 'text-rose-600 dark:text-rose-400 font-semibold' : ''}>
+                                      KP:{acc.attendanceSummary.unexcusedCount} · CP:{acc.attendanceSummary.excusedCount}
+                                    </span>
+                                    <span>{acc.attendanceSummary.totalMissedPeriods} tiết</span>
+                                  </>
+                                ) : (
+                                  <span className="text-emerald-700 dark:text-emerald-400 font-sans">Chuyên cần đủ</span>
+                                )}
+                              </div>
                             </td>
-                            <td className="py-2.5 px-3 min-w-[120px]">
+                            <td className="py-2.5 px-3 min-w-[135px]">
                               <div className="flex items-center justify-between text-[11px] font-mono tabular-nums mb-1">
                                 <span className="font-semibold text-slate-900 dark:text-slate-100">
                                   {acc.cat3Recognized}/30
@@ -1518,6 +1587,18 @@ export const TrainingPointModule: React.FC<TrainingPointModuleProps> = ({
                                   className="bg-amber-600 h-full"
                                   style={{ width: `${Math.min(100, (acc.cat3Recognized / 30) * 100)}%` }}
                                 />
+                              </div>
+                              <div className="mt-1 text-[10px] text-slate-500 dark:text-slate-400 flex items-center justify-between">
+                                <span>
+                                  {acc.activitySummary?.activityCount || 0} lượt HĐ
+                                </span>
+                                {acc.activitySummary && acc.activitySummary.activityDelta !== 0 && (
+                                  <span className={`font-mono ${acc.activitySummary.activityDelta > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                                    {acc.activitySummary.activityDelta > 0
+                                      ? `+${acc.activitySummary.activityDelta}`
+                                      : acc.activitySummary.activityDelta}
+                                  </span>
+                                )}
                               </div>
                             </td>
                             <td className="py-2.5 px-3 text-center font-mono tabular-nums font-bold text-sm text-slate-900 dark:text-slate-100">
@@ -1689,7 +1770,7 @@ export const TrainingPointModule: React.FC<TrainingPointModuleProps> = ({
 
                     <div className="bg-slate-50 dark:bg-slate-800/40 p-3 rounded border border-slate-200 dark:border-slate-700">
                       <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                        <span>II. Kỷ luật & Nội quy</span>
+                        <span>II. Kỷ luật & Chuyên cần</span>
                         <span className="font-mono tabular-nums">Tối đa 35</span>
                       </div>
                       <div className="flex items-baseline gap-2 mt-1 font-mono tabular-nums">
@@ -1708,6 +1789,11 @@ export const TrainingPointModule: React.FC<TrainingPointModuleProps> = ({
                           className="bg-emerald-600 h-full"
                           style={{ width: `${Math.min(100, (studentSelfAccount.cat2Recognized / 35) * 100)}%` }}
                         />
+                      </div>
+                      <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                        Điểm danh: KP {studentSelfAccount.attendanceSummary?.unexcusedCount ?? 0} · CP{' '}
+                        {studentSelfAccount.attendanceSummary?.excusedCount ?? 0} (
+                        {studentSelfAccount.attendanceSummary?.totalMissedPeriods ?? 0} tiết nghỉ)
                       </div>
                     </div>
 
@@ -1733,11 +1819,162 @@ export const TrainingPointModule: React.FC<TrainingPointModuleProps> = ({
                           style={{ width: `${Math.min(100, (studentSelfAccount.cat3Recognized / 30) * 100)}%` }}
                         />
                       </div>
+                      <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                        Hoạt động tháng: {studentSelfAccount.activitySummary?.activityCount ?? 0} lượt (đã duyệt{' '}
+                        {studentSelfAccount.activitySummary?.approvedCount ?? 0})
+                      </div>
                     </div>
                   </div>
                 </div>
               ) : (
                 <EmptyState message="Chưa có dữ liệu." />
+              )}
+
+              {/* Detailed Monthly Attendance & Activity Breakdown */}
+              {studentSelfAccount && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {/* Chi tiết chuyên cần / điểm danh */}
+                  <div className="bg-white dark:bg-slate-900 rounded-md border border-slate-200 dark:border-slate-800 p-4 space-y-2.5">
+                    <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2">
+                      <div className="flex items-center gap-2">
+                        <ClipboardCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-slate-100">
+                          Chi tiết Chuyên cần / Điểm danh T{selectedMonth}/{selectedYear}
+                        </h3>
+                      </div>
+                      <span className="text-[11px] font-mono font-semibold text-slate-600 dark:text-slate-300">
+                        Δ Chuyên cần:{' '}
+                        <span
+                          className={
+                            (studentSelfAccount.attendanceSummary?.attendanceDelta ?? 0) >= 0
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                          }
+                        >
+                          {(studentSelfAccount.attendanceSummary?.attendanceDelta ?? 0) > 0
+                            ? `+${studentSelfAccount.attendanceSummary?.attendanceDelta}`
+                            : studentSelfAccount.attendanceSummary?.attendanceDelta ?? 0}
+                        </span>
+                      </span>
+                    </div>
+                    {studentSelfAccount.attendanceSummary &&
+                    studentSelfAccount.attendanceSummary.records.length > 0 ? (
+                      <div className="overflow-x-auto max-h-56 overflow-y-auto">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-slate-50 dark:bg-slate-800 text-[10px] font-semibold uppercase text-slate-500">
+                            <tr>
+                              <th className="py-1.5 px-2">Ngày</th>
+                              <th className="py-1.5 px-2">Môn học</th>
+                              <th className="py-1.5 px-2 text-center">Tiết nghỉ</th>
+                              <th className="py-1.5 px-2 text-center">Phân loại</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                            {studentSelfAccount.attendanceSummary.records.map((rec) => (
+                              <tr key={rec.id}>
+                                <td className="py-1.5 px-2 font-mono text-[11px]">{rec.ngay}</td>
+                                <td className="py-1.5 px-2">
+                                  <div className="font-medium text-slate-800 dark:text-slate-200">{rec.tenMH}</div>
+                                  {rec.ghiChu && (
+                                    <div className="text-[10px] text-slate-500 truncate max-w-[180px]">{rec.ghiChu}</div>
+                                  )}
+                                </td>
+                                <td className="py-1.5 px-2 text-center font-mono font-semibold">{rec.soTietNghi}</td>
+                                <td className="py-1.5 px-2 text-center">
+                                  <StatusBadge
+                                    label={rec.coPhep ? 'Có phép' : 'Không phép'}
+                                    variant={rec.coPhep ? 'warning' : 'danger'}
+                                  />
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="py-5 text-center text-xs text-emerald-700 dark:text-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/20 rounded border border-emerald-200/70 dark:border-emerald-900/50">
+                        Không ghi nhận buổi vắng nào trong tháng {selectedMonth}/{selectedYear} theo sổ Điểm danh.
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Chi tiết tham gia các hoạt động */}
+                  <div className="bg-white dark:bg-slate-900 rounded-md border border-slate-200 dark:border-slate-800 p-4 space-y-2.5">
+                    <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2">
+                      <div className="flex items-center gap-2">
+                        <Sparkles className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-slate-100">
+                          Tham gia Hoạt động & Phong trào T{selectedMonth}/{selectedYear}
+                        </h3>
+                      </div>
+                      <span className="text-[11px] font-mono font-semibold text-slate-600 dark:text-slate-300">
+                        Δ Hoạt động:{' '}
+                        <span
+                          className={
+                            (studentSelfAccount.activitySummary?.activityDelta ?? 0) >= 0
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                          }
+                        >
+                          {(studentSelfAccount.activitySummary?.activityDelta ?? 0) > 0
+                            ? `+${studentSelfAccount.activitySummary?.activityDelta}`
+                            : studentSelfAccount.activitySummary?.activityDelta ?? 0}
+                        </span>
+                      </span>
+                    </div>
+                    {studentSelfAccount.activitySummary &&
+                    studentSelfAccount.activitySummary.items.length > 0 ? (
+                      <div className="overflow-x-auto max-h-56 overflow-y-auto">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-slate-50 dark:bg-slate-800 text-[10px] font-semibold uppercase text-slate-500">
+                            <tr>
+                              <th className="py-1.5 px-2">Thời gian</th>
+                              <th className="py-1.5 px-2">Hoạt động / Tiêu chí</th>
+                              <th className="py-1.5 px-2 text-center">Điểm</th>
+                              <th className="py-1.5 px-2 text-center">Trạng thái</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                            {studentSelfAccount.activitySummary.items.map((act) => {
+                              const stMeta = getTransactionStatusMeta(act.status);
+                              return (
+                                <tr key={act.id}>
+                                  <td className="py-1.5 px-2 font-mono text-[11px] whitespace-nowrap">
+                                    {(act.occurredAt || '').substring(0, 10)}
+                                  </td>
+                                  <td className="py-1.5 px-2">
+                                    <div className="font-medium text-slate-800 dark:text-slate-200">
+                                      {act.criterionName || act.criterionCode}
+                                    </div>
+                                    {act.note && (
+                                      <div className="text-[10px] text-slate-500 truncate max-w-[200px]">{act.note}</div>
+                                    )}
+                                  </td>
+                                  <td
+                                    className={`py-1.5 px-2 text-center font-mono font-bold ${
+                                      act.totalPointsDelta >= 0
+                                        ? 'text-emerald-700 dark:text-emerald-400'
+                                        : 'text-rose-600 dark:text-rose-400'
+                                    }`}
+                                  >
+                                    {act.totalPointsDelta > 0 ? `+${act.totalPointsDelta}` : act.totalPointsDelta}
+                                  </td>
+                                  <td className="py-1.5 px-2 text-center">
+                                    <StatusBadge label={stMeta.label} variant={stMeta.variant} />
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="py-5 text-center text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/40 rounded border border-slate-200 dark:border-slate-700">
+                        Chưa có giao dịch tham gia hoạt động/phong trào nào trong tháng {selectedMonth}/{selectedYear}.
+                      </div>
+                    )}
+                  </div>
+                </div>
               )}
 
               {/* Transaction History */}
@@ -1829,6 +2066,32 @@ export const TrainingPointModule: React.FC<TrainingPointModuleProps> = ({
                 )}
               </div>
             </div>
+          )}
+
+          {/* TAB 2B: PERIOD SUMMARY (THÁNG · QUÝ · HỌC KỲ · NĂM HỌC) */}
+          {activeTab === 'PERIOD_SUMMARY' && (
+            <TrainingPeriodSummaryView
+              userRole={userRole}
+              selectedClass={selectedClass}
+              searchTerm={searchTerm}
+              defaultAcademicYear={
+                selectedMonth >= 8
+                  ? `${selectedYear}-${selectedYear + 1}`
+                  : `${selectedYear - 1}-${selectedYear}`
+              }
+              onJumpToStudentMonth={(studentCode, m, y) => {
+                setSelectedMonth(m);
+                setSelectedYear(y);
+                if (!isStudentRole) {
+                  const found = students.find(
+                    (s) => s.maSV.toLowerCase() === studentCode.toLowerCase()
+                  );
+                  if (found) setSelectedStudentForDetail(found);
+                }
+                setActiveTab('STUDENT_PORTAL');
+              }}
+              showToast={showToast}
+            />
           )}
 
           {/* TAB 3: APPROVAL */}
@@ -3443,6 +3706,87 @@ export const TrainingPointModule: React.FC<TrainingPointModuleProps> = ({
           </div>
         </div>
       )}
+
+      {/* MODAL 9: SYNC ATTENDANCE TO TRAINING POINTS */}
+      {isAdminOrLecturer && isSyncAttendanceModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => !isSyncingAttendance && setIsSyncAttendanceModalOpen(false)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 rounded-md max-w-md w-full border border-slate-200 dark:border-slate-800 shadow-lg overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 flex items-center justify-between border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
+              <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <ClipboardCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                <span>Đồng bộ Chuyên cần / Điểm danh T{selectedMonth}/{selectedYear}</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => !isSyncingAttendance && setIsSyncAttendanceModalOpen(false)}
+                aria-label="Đóng hộp thoại"
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3 text-xs text-slate-700 dark:text-slate-300">
+              <p>
+                Hệ thống sẽ tổng hợp dữ liệu từ sổ <strong>Điểm danh</strong> tháng{' '}
+                <strong className="font-mono">{selectedMonth}/{selectedYear}</strong> cho phạm vi{' '}
+                <strong>{selectedClass ? `Lớp ${selectedClass}` : 'Toàn trường'}</strong> và tạo giao dịch chuẩn quy chế (không trùng lặp nếu chạy lại):
+              </p>
+              <ul className="space-y-1 pl-4 list-disc text-[11px] text-slate-600 dark:text-slate-400">
+                <li>
+                  <strong>Vắng không phép (KL_VANG_KP):</strong> trừ 5 điểm / buổi (tối đa 6 lần/tháng).
+                </li>
+                <li>
+                  <strong>Nghỉ có phép (CC_VANG_CP):</strong> trừ 1 điểm / buổi (tối đa 6 lần/tháng).
+                </li>
+                <li>
+                  Tổng điểm Nhóm II (Kỷ luật &amp; Chuyên cần) được giới hạn chuẩn quy chế [0, 35] và tổng tháng [0, 100].
+                </li>
+              </ul>
+
+              <label className="flex items-start gap-2 p-2.5 rounded border border-emerald-200 dark:border-emerald-900 bg-emerald-50/50 dark:bg-emerald-950/30 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={awardPerfectAttendance}
+                  onChange={(e) => setAwardPerfectAttendance(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+                />
+                <span className="text-[11px] text-slate-800 dark:text-slate-200">
+                  Cộng thưởng chuyên cần (<strong>+2 điểm</strong>, tiêu chí <span className="font-mono">CC_CHUYEN_CAN</span>) cho sinh viên đi học đầy đủ 100% trong tháng (0 buổi vắng).
+                </span>
+              </label>
+
+              <div className="pt-3 flex items-center justify-end gap-2 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setIsSyncAttendanceModalOpen(false)}
+                  disabled={isSyncingAttendance}
+                  className="px-3.5 py-1.5 text-xs text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 rounded transition-colors cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSyncAttendance}
+                  disabled={isSyncingAttendance}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white rounded text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingAttendance ? 'animate-spin' : ''}`} />
+                  <span>{isSyncingAttendance ? 'Đang đồng bộ...' : 'Thực hiện đồng bộ'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
+

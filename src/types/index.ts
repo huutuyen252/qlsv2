@@ -66,6 +66,23 @@ export interface SinhVien {
   trangThai: 'Đang học' | 'Bảo lưu' | 'Tốt nghiệp' | 'Đã thôi học' | 'Thôi học';
 }
 
+export interface FacultyCatalogItem {
+  id: string;
+  code: string;
+  name: string;
+  shortName?: string;
+  description?: string;
+  isActive: boolean;
+  isSystemDefault?: boolean;
+  subjectCount?: number;
+  studentCount?: number;
+  classCount?: number;
+  createdBy?: string;
+  updatedBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface MonHoc {
   id?: string;
   maMH: string;

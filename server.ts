@@ -66,6 +66,10 @@ import {
   executeDataBackfill,
   getSystemConfig,
   updateSystemConfig,
+  getAllFaculties,
+  upsertFaculty,
+  deleteFaculty,
+  resolveAndRegisterUnifiedFaculty,
 } from './src/db/dbOperations';
 import { dataSyncService, dataSyncEventBus } from './src/services/dataSyncService';
 import type { DataSyncEvent } from './src/types/sync';
@@ -2350,6 +2354,83 @@ export async function createApp(options: { enableVite?: boolean; skipBootDb?: bo
       return sendServerError(res, error);
     }
   });
+  // ============================================================
+  // UNIFIED FACULTY MASTER CATALOG (CSDL KHOA THỐNG NHẤT)
+  // ============================================================
+  app.get(['/api/faculties', '/api/khoa'], requirePortalAuth, async (req: Request, res: Response) => {
+    try {
+      const activeOnly = String(req.query.activeOnly || '').toLowerCase() === 'true';
+      const list = await getAllFaculties({ activeOnly });
+      return res.json({ success: true, data: list, total: list.length });
+    } catch (error: any) {
+      return sendServerError(res, error);
+    }
+  });
+  app.post(['/api/faculties', '/api/khoa'], requirePortalRoles('ADMIN'), async (req: PortalAuthRequest, res: Response) => {
+    try {
+      const { code, name, shortName, description, isActive } = req.body;
+      if (!name || !String(name).trim()) {
+        return res.status(400).json({ success: false, message: 'Tên khoa là bắt buộc.' });
+      }
+      const result = await upsertFaculty(
+        { code, name, shortName, description, isActive },
+        req.authUser?.username || 'admin'
+      );
+      return res.status(201).json({
+        success: true,
+        message: `Đã thêm khoa "${result.faculty.name}" vào CSDL thống nhất.`,
+        data: result.faculty,
+      });
+    } catch (error: any) {
+      if (isServiceUnavailableError(error) || isRawPostgresError(error)) {
+        return sendServerError(res, error, 'Lỗi hệ thống khi thêm khoa.');
+      }
+      return res.status(400).json({ success: false, message: error?.message || 'Không thể thêm khoa.' });
+    }
+  });
+  app.put(['/api/faculties/:id', '/api/khoa/:id'], requirePortalRoles('ADMIN'), async (req: PortalAuthRequest, res: Response) => {
+    try {
+      const { id } = req.params;
+      const { code, name, shortName, description, isActive } = req.body;
+      if (!name || !String(name).trim()) {
+        return res.status(400).json({ success: false, message: 'Tên khoa là bắt buộc.' });
+      }
+      const result = await upsertFaculty(
+        { id, code, name, shortName, description, isActive },
+        req.authUser?.username || 'admin'
+      );
+      return res.json({
+        success: true,
+        message: result.cascaded
+          ? `Đã cập nhật khoa "${result.faculty.name}" và đồng bộ ${result.cascaded.subjects} môn học, ${result.cascaded.students} sinh viên, ${result.cascaded.classes} lớp.`
+          : `Đã cập nhật khoa "${result.faculty.name}" thành công.`,
+        data: result.faculty,
+        cascaded: result.cascaded,
+      });
+    } catch (error: any) {
+      if (isServiceUnavailableError(error) || isRawPostgresError(error)) {
+        return sendServerError(res, error, 'Lỗi hệ thống khi cập nhật khoa.');
+      }
+      return res.status(400).json({ success: false, message: error?.message || 'Không thể cập nhật khoa.' });
+    }
+  });
+  app.delete(['/api/faculties/:id', '/api/khoa/:id'], requirePortalRoles('ADMIN'), async (req: PortalAuthRequest, res: Response) => {
+    try {
+      const { id } = req.params;
+      const result = await deleteFaculty(id, req.authUser?.username || 'admin');
+      return res.json({
+        success: true,
+        message: `Đã xóa khoa "${result.deleted.name}" khỏi CSDL thống nhất.`,
+        data: result.deleted,
+      });
+    } catch (error: any) {
+      if (isServiceUnavailableError(error) || isRawPostgresError(error)) {
+        return sendServerError(res, error, 'Lỗi hệ thống khi xóa khoa.');
+      }
+      return res.status(400).json({ success: false, message: error?.message || 'Không thể xóa khoa.' });
+    }
+  });
+
   app.get(['/api/subjects', '/api/monhoc'], requirePortalAuth, async (req: Request, res: Response) => {
     try {
       const { khoa, lop, hocKy, namHoc } = req.query;
@@ -2359,18 +2440,22 @@ export async function createApp(options: { enableVite?: boolean; skipBootDb?: bo
       return sendServerError(res, error);
     }
   });
-  app.post(['/api/subjects', '/api/monhoc'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
+  app.post(['/api/subjects', '/api/monhoc'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: PortalAuthRequest, res: Response) => {
     try {
       const { maMH, tenMH, soTinChi, khoa, khoaPhuTrach, loaiMon, hocKy, namHoc, lop, lePhiThiLai, lePhiHocLai } = req.body;
       if (!maMH || !tenMH) {
-        return res.status(400).json({ success: false, message: 'Mã môn học và Tên môn học là bắt buTc' });
+        return res.status(400).json({ success: false, message: 'Mã môn học và Tên môn học là bắt buộc' });
       }
+      const canonicalFaculty = await resolveAndRegisterUnifiedFaculty(khoaPhuTrach || khoa, {
+        allowAutoRegister: req.authUser?.role === 'ADMIN',
+        actor: req.authUser?.username || 'admin',
+      });
       const item: MonHoc = {
         maMH: maMH.trim(),
         tenMH: tenMH.trim(),
         soTinChi: Number(soTinChi || 3),
-        khoa: normalizeFacultyName(khoa || khoaPhuTrach),
-        khoaPhuTrach: normalizeFacultyName(khoaPhuTrach || khoa),
+        khoa: canonicalFaculty,
+        khoaPhuTrach: canonicalFaculty,
         loaiMon: loaiMon || 'Bắt buộc',
         hocKy: hocKy || 'HK1',
         namHoc: namHoc || '2025-2026',
@@ -2382,26 +2467,36 @@ export async function createApp(options: { enableVite?: boolean; skipBootDb?: bo
       await dataSyncService.syncSubjectCatalog(
         item.maMH,
         { tenMH: item.tenMH, soTinChi: item.soTinChi },
-        { actor: (req as PortalAuthRequest).authUser?.username }
+        { actor: req.authUser?.username }
       );
       return res.status(201).json({ success: true, message: 'Lưu môn học thành công vào PostgreSQL', data: saved });
     } catch (error: any) {
       return sendServerError(res, error);
     }
   });
-  app.put(['/api/subjects/:maMH', '/api/monhoc/:maMH'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
+  app.put(['/api/subjects/:maMH', '/api/monhoc/:maMH'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: PortalAuthRequest, res: Response) => {
     try {
       const { maMH } = req.params;
       const existing = await getMonHocByMaMH(maMH);
       if (!existing) {
         return res.status(404).json({ success: false, message: 'Không tìm thấy môn học' });
       }
+      const rawFaculty =
+        req.body.khoaPhuTrach !== undefined
+          ? req.body.khoaPhuTrach
+          : req.body.khoa !== undefined
+            ? req.body.khoa
+            : existing.khoaPhuTrach || existing.khoa;
+      const canonicalFaculty = await resolveAndRegisterUnifiedFaculty(rawFaculty, {
+        allowAutoRegister: req.authUser?.role === 'ADMIN',
+        actor: req.authUser?.username || 'admin',
+      });
       const item: MonHoc = {
         maMH,
         tenMH: req.body.tenMH || existing.tenMH,
         soTinChi: req.body.soTinChi !== undefined ? Number(req.body.soTinChi) : existing.soTinChi,
-        khoa: req.body.khoa || existing.khoa,
-        khoaPhuTrach: req.body.khoaPhuTrach || existing.khoaPhuTrach,
+        khoa: canonicalFaculty,
+        khoaPhuTrach: canonicalFaculty,
         loaiMon: req.body.loaiMon || existing.loaiMon,
         hocKy: req.body.hocKy || existing.hocKy,
         namHoc: req.body.namHoc || existing.namHoc,
@@ -2413,7 +2508,7 @@ export async function createApp(options: { enableVite?: boolean; skipBootDb?: bo
       await dataSyncService.syncSubjectCatalog(
         item.maMH,
         { tenMH: item.tenMH, soTinChi: item.soTinChi },
-        { actor: (req as PortalAuthRequest).authUser?.username }
+        { actor: req.authUser?.username }
       );
       return res.json({ success: true, message: 'Cập nhật môn học thành công trong PostgreSQL', data: updated });
     } catch (error: any) {
@@ -2429,7 +2524,7 @@ export async function createApp(options: { enableVite?: boolean; skipBootDb?: bo
       return sendServerError(res, error);
     }
   });
-  app.post(['/api/subjects/import', '/api/monhoc/import'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: Request, res: Response) => {
+  app.post(['/api/subjects/import', '/api/monhoc/import'], requirePortalRoles('ADMIN', 'LECTURER'), async (req: PortalAuthRequest, res: Response) => {
     try {
       const { subjects } = req.body;
       if (!Array.isArray(subjects) || subjects.length === 0) {
@@ -2438,12 +2533,16 @@ export async function createApp(options: { enableVite?: boolean; skipBootDb?: bo
       let count = 0;
       for (const s of subjects) {
         if (s.maMH && s.tenMH) {
+          const canonicalFaculty = await resolveAndRegisterUnifiedFaculty(s.khoaPhuTrach || s.khoa, {
+            allowAutoRegister: req.authUser?.role === 'ADMIN',
+            actor: req.authUser?.username || 'admin',
+          });
           const item: MonHoc = {
             maMH: s.maMH.trim(),
             tenMH: s.tenMH.trim(),
             soTinChi: Number(s.soTinChi || 3),
-            khoa: normalizeFacultyName(s.khoa || s.khoaPhuTrach),
-            khoaPhuTrach: normalizeFacultyName(s.khoaPhuTrach || s.khoa),
+            khoa: canonicalFaculty,
+            khoaPhuTrach: canonicalFaculty,
             loaiMon: s.loaiMon || 'Bắt buộc',
             hocKy: s.hocKy || 'HK1',
             namHoc: s.namHoc || '2025-2026',
@@ -2455,7 +2554,7 @@ export async function createApp(options: { enableVite?: boolean; skipBootDb?: bo
           await dataSyncService.syncSubjectCatalog(
             item.maMH,
             { tenMH: item.tenMH, soTinChi: item.soTinChi },
-            { actor: (req as PortalAuthRequest).authUser?.username }
+            { actor: req.authUser?.username }
           );
           count++;
         }

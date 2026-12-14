@@ -31,6 +31,7 @@ import {
   NamHoc,
   ThiLaiHocLai,
   RenLuyen,
+  FacultyCatalogItem,
 } from '../../types';
 import {
   BarChart3,
@@ -74,6 +75,7 @@ interface ReportsModuleProps {
   grades?: Diem[];
   schedule?: ThoiKhoaBieu[];
   subjects?: MonHoc[];
+  faculties?: FacultyCatalogItem[];
   trainingPoints?: RenLuyen[];
   retakes?: ThiLaiHocLai[];
   onSwitchView?: (view: string) => void;
@@ -108,6 +110,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
   grades = [],
   schedule = [],
   subjects = [],
+  faculties = [],
   trainingPoints = [],
   retakes = [],
   onSwitchView,
@@ -264,12 +267,19 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
     };
   }, [safeActiveSemester, currentUser?.id]);
 
-  // Dynamic Faculties (always includes the 2 specialized faculties)
+  // Unified Faculties from master DB + existing students/subjects
   const uniqueFaculties = useMemo(() => {
-    const set = new Set<string>(SPECIALIZED_FACULTIES);
+    const set = new Set<string>();
+    const active = (faculties || []).filter((f) => f.isActive !== false).map((f) => f.name.trim()).filter(Boolean);
+    if (active.length > 0) {
+      active.forEach((f) => set.add(f));
+    } else {
+      SPECIALIZED_FACULTIES.forEach((f) => set.add(f));
+    }
     (students || []).forEach((s) => s.khoa && set.add(s.khoa));
+    (subjects || []).forEach((s) => s.khoaPhuTrach && set.add(s.khoaPhuTrach));
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
-  }, [students]);
+  }, [faculties, students, subjects]);
 
   // Dynamic Classes (scoped by faculty for dashboard & quick report)
   const uniqueClasses = useMemo(() => {
@@ -1236,6 +1246,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
           grades={allGrades}
           schedule={schedule}
           subjects={subjects}
+          faculties={faculties}
           trainingPoints={trainingPoints}
           retakes={retakes}
           attendanceList={attendanceList}

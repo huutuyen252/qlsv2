@@ -4,9 +4,12 @@ import {
   AdministrativeUnit,
   AdministrativeUnitHistory,
   EthnicityCatalog,
+  FacultyCatalogItem,
   ReligionCatalog,
 } from '../../types';
+import { apiService } from '../../services/apiService';
 import { profileService } from '../../services/profileService';
+import { UnifiedFacultyManagerModal } from '../subjects/UnifiedFacultyManagerModal';
 import { parseDvhcBytes, parseDvhcSheetRows } from '../../utils/dvhcParser';
 import { parseEthnicityBytes, parseEthnicitySheetRows } from '../../utils/ethnicityParser';
 import { parseReligionBytes, parseReligionSheetRows } from '../../utils/religionParser';
@@ -19,23 +22,33 @@ import {
   PaginationBar,
   StatusBadge,
 } from '../common';
-import { Download, Layers, Plus, RefreshCw, Search, Trash2, Upload } from 'lucide-react';
+import { Building2, Download, Layers, Plus, RefreshCw, Search, Trash2, Upload } from 'lucide-react';
 
 interface AdminCatalogsModuleProps {
   showToast?: (msg: string) => void;
+  faculties?: FacultyCatalogItem[];
+  onRefreshAllData?: () => Promise<void> | void;
 }
 
 type CatalogTab = 'ADMIN_UNITS' | 'ETHNICITY_RELIGION';
 
-export const AdminCatalogsModule: React.FC<AdminCatalogsModuleProps> = ({ showToast }) => {
+export const AdminCatalogsModule: React.FC<AdminCatalogsModuleProps> = ({
+  showToast,
+  faculties: facultiesProp,
+  onRefreshAllData,
+}) => {
   const [activeTab, setActiveTab] = useState<CatalogTab>('ADMIN_UNITS');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [localFaculties, setLocalFaculties] = useState<FacultyCatalogItem[]>([]);
+  const [isFacultyModalOpen, setIsFacultyModalOpen] = useState(false);
 
   const [units, setUnits] = useState<AdministrativeUnit[]>([]);
   const [unitHistory, setUnitHistory] = useState<AdministrativeUnitHistory[]>([]);
   const [ethnicities, setEthnicities] = useState<EthnicityCatalog[]>([]);
   const [religions, setReligions] = useState<ReligionCatalog[]>([]);
+
+  const effectiveFaculties = facultiesProp && facultiesProp.length > 0 ? facultiesProp : localFaculties;
 
   // Unit form
   const [unitForm, setUnitForm] = useState({
@@ -76,9 +89,10 @@ export const AdminCatalogsModule: React.FC<AdminCatalogsModuleProps> = ({ showTo
   const loadAll = async () => {
     setLoading(true);
     setError(null);
-    const [uRes, catRes] = await Promise.all([
+    const [uRes, catRes, facRes] = await Promise.all([
       profileService.getAdminUnits(),
       profileService.getCatalogs(),
+      apiService.getFaculties(),
     ]);
     if (uRes.success && uRes.data) {
       setUnits(uRes.data.units);
@@ -87,6 +101,9 @@ export const AdminCatalogsModule: React.FC<AdminCatalogsModuleProps> = ({ showTo
     if (catRes.success && catRes.data) {
       setEthnicities(catRes.data.ethnicities);
       setReligions(catRes.data.religions);
+    }
+    if (facRes.success && Array.isArray(facRes.data)) {
+      setLocalFaculties(facRes.data);
     }
     setLoading(false);
   };
@@ -481,7 +498,31 @@ export const AdminCatalogsModule: React.FC<AdminCatalogsModuleProps> = ({ showTo
 
   return (
     <div className="space-y-4">
-      <PageHeader title="Quản trị Danh mục chuẩn" icon={Layers} />
+      <PageHeader
+        title="Quản trị Danh mục chuẩn"
+        icon={Layers}
+        actions={
+          <button
+            type="button"
+            onClick={() => setIsFacultyModalOpen(true)}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded bg-blue-700 hover:bg-blue-800 text-white transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Building2 className="w-3.5 h-3.5" />
+            <span>Quản lý CSDL Khoa ({effectiveFaculties.length})</span>
+          </button>
+        }
+      />
+
+      <UnifiedFacultyManagerModal
+        isOpen={isFacultyModalOpen}
+        faculties={effectiveFaculties}
+        onClose={() => setIsFacultyModalOpen(false)}
+        onRefresh={async () => {
+          await loadAll();
+          if (onRefreshAllData) await onRefreshAllData();
+        }}
+        showToast={(msg) => showToast?.(msg)}
+      />
 
       {error && <ErrorBanner message={error} />}
 

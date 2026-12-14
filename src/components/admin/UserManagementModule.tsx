@@ -2,8 +2,8 @@
 // Phân hệ Quản Lý Người Dùng & Phân Quyền RBAC - Trường ĐH Trần Đại Nghĩa
 // Tuân thủ Visual Source of Truth: Anti-AI Slop, Zero-Pill Discipline, Slate Palette, Dense Layout
 
-import React, { useState } from 'react';
-import { User, CreateUserPayload, UpdateUserPayload, UserRole, UserPermission, SinhVien } from '../../types';
+import React, { useMemo, useState } from 'react';
+import { User, CreateUserPayload, UpdateUserPayload, UserRole, UserPermission, SinhVien, FacultyCatalogItem } from '../../types';
 import { SPECIALIZED_FACULTIES } from '../../utils/classHelper';
 import {
   ShieldCheck,
@@ -71,6 +71,7 @@ interface UserManagementModuleProps {
   currentUser: User | null;
   users: User[];
   students: SinhVien[];
+  faculties?: FacultyCatalogItem[];
   onCreateUser: (
     userData: CreateUserPayload
   ) => Promise<{ success: boolean; message: string; temporaryPassword?: string; oneTimeDisplay?: boolean }>;
@@ -89,6 +90,7 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
   currentUser,
   users,
   students,
+  faculties = [],
   onCreateUser,
   onUpdateUser,
   onUpdateRole,
@@ -98,6 +100,21 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
   onClearAllData,
 }) => {
   const isAdmin = currentUser?.role === 'ADMIN';
+
+  const unifiedFacultyOptions = useMemo(() => {
+    const set = new Set<string>();
+    const active = faculties
+      .filter((f) => f.isActive !== false)
+      .map((f) => f.name.trim())
+      .filter(Boolean);
+    if (active.length > 0) {
+      active.forEach((f) => set.add(f));
+    } else {
+      SPECIALIZED_FACULTIES.forEach((f) => set.add(f));
+    }
+    students.forEach((s) => s.khoa?.trim() && set.add(s.khoa.trim()));
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [faculties, students]);
 
   // Search & Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -899,7 +916,7 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                     className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none"
                   />
                   <datalist id="tdnu-faculty-options">
-                    {SPECIALIZED_FACULTIES.map((fac) => (
+                    {unifiedFacultyOptions.map((fac) => (
                       <option key={fac} value={fac} />
                     ))}
                     <option value="Phòng Đào tạo" />
@@ -1047,7 +1064,7 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                       className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none"
                     />
                     <datalist id="tdnu-faculty-options-edit">
-                      {SPECIALIZED_FACULTIES.map((fac) => (
+                      {unifiedFacultyOptions.map((fac) => (
                         <option key={fac} value={fac} />
                       ))}
                       <option value="Phòng Đào tạo" />

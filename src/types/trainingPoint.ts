@@ -214,6 +214,43 @@ export interface ScoreTransactionRevision {
   timestamp: string;
 }
 
+export interface MonthlyAttendanceRecord {
+  id: string;
+  maMH: string;
+  tenMH: string;
+  ngay: string;
+  soTietNghi: number;
+  coPhep: boolean;
+  ghiChu?: string;
+}
+
+export interface MonthlyAttendanceSummary {
+  unexcusedCount: number;
+  excusedCount: number;
+  totalMissedPeriods: number;
+  attendanceDelta: number;
+  records: MonthlyAttendanceRecord[];
+}
+
+export interface MonthlyActivityItem {
+  id: string;
+  criterionCode?: string;
+  criterionName?: string;
+  occurredAt: string;
+  occurrences: number;
+  totalPointsDelta: number;
+  note?: string;
+  status: TransactionStatus;
+}
+
+export interface MonthlyActivitySummary {
+  activityCount: number;
+  approvedCount: number;
+  approvedOccurrences: number;
+  activityDelta: number;
+  items: MonthlyActivityItem[];
+}
+
 /**
  * Bảng tổng hợp điểm rèn luyện tháng của một sinh viên
  */
@@ -235,7 +272,7 @@ export interface MonthlyScoreAccount {
   cat1RawDelta: number;
   cat1Recognized: number;
 
-  // Điểm nhóm 2: Kỷ luật (max 35)
+  // Điểm nhóm 2: Kỷ luật & Chuyên cần (max 35)
   cat2BasePoints: number;
   cat2RawDelta: number;
   cat2Recognized: number;
@@ -253,6 +290,10 @@ export interface MonthlyScoreAccount {
   pendingTransactionsCount: number;
   monthStatus: MonthStatus;
   lastCalculatedAt: string;
+
+  // Chi tiết chuyên cần (điểm danh) & tham gia hoạt động trong tháng
+  attendanceSummary?: MonthlyAttendanceSummary;
+  activitySummary?: MonthlyActivitySummary;
 }
 
 /**
@@ -309,3 +350,103 @@ export interface YearScoreSummary {
   isOfficial: boolean;
   updatedAt: string;
 }
+
+/**
+ * Chi tiết điểm rèn luyện 1 tháng trong bảng tổng hợp năm học
+ */
+export interface PeriodMonthlyBreakdownItem {
+  month: number;
+  year: number;
+  semester: 'HK1' | 'HK2';
+  quarterKey: 'Q3' | 'Q4' | 'Q1' | 'Q2';
+  hasData: boolean;
+  cat1Recognized: number | null;
+  cat2Recognized: number | null;
+  cat3Recognized: number | null;
+  totalOfficialScore: number | null;
+  classification: string;
+  unexcusedCount: number;
+  excusedCount: number;
+  totalMissedPeriods: number;
+  attendanceDelta: number;
+  activityCount: number;
+  activityDelta: number;
+  monthStatus?: MonthStatus;
+}
+
+/**
+ * Tổng hợp điểm rèn luyện theo Quý
+ */
+export interface QuarterlyScoreSummary {
+  quarterKey: 'Q3' | 'Q4' | 'Q1' | 'Q2';
+  label: string;
+  monthsLabel: string;
+  semester: 'HK1' | 'HK2';
+  monthsCount: number;
+  averageScore: number | null;
+  avgStudy: number | null;
+  avgAttendanceDiscipline: number | null;
+  avgActivity: number | null;
+  totalUnexcused: number;
+  totalExcused: number;
+  totalMissedPeriods: number;
+  totalActivities: number;
+  classification: string;
+}
+
+/**
+ * Tổng hợp điểm rèn luyện theo Học kỳ (HK1 / HK2)
+ */
+export interface PeriodSemesterRollup {
+  semester: 'HK1' | 'HK2';
+  label: string;
+  monthsCount: number;
+  averageScore: number | null;
+  avgStudy: number | null;
+  avgAttendanceDiscipline: number | null;
+  avgActivity: number | null;
+  totalUnexcused: number;
+  totalExcused: number;
+  totalMissedPeriods: number;
+  totalActivities: number;
+  classification: string;
+}
+
+/**
+ * Tổng hợp đầy đủ Tháng -> Quý -> Học kỳ -> Năm học cho 1 sinh viên
+ */
+export interface StudentPeriodSummaryRow {
+  studentCode: string;
+  studentName: string;
+  classId: string;
+  isOfficer: boolean;
+  officerRoleName?: string;
+  academicYear: string;
+  months: PeriodMonthlyBreakdownItem[];
+  quarters: QuarterlyScoreSummary[];
+  semesters: {
+    HK1: PeriodSemesterRollup;
+    HK2: PeriodSemesterRollup;
+  };
+  yearSummary: {
+    semestersCount: number;
+    monthsCount: number;
+    averageScore: number | null;
+    avgStudy: number | null;
+    avgAttendanceDiscipline: number | null;
+    avgActivity: number | null;
+    totalUnexcused: number;
+    totalExcused: number;
+    totalMissedPeriods: number;
+    totalActivities: number;
+    classification: string;
+  };
+}
+
+export interface PeriodSummaryResponse {
+  academicYear: string;
+  availableAcademicYears: string[];
+  students: StudentPeriodSummaryRow[];
+  total: number;
+}
+

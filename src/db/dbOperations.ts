@@ -28,6 +28,8 @@ import {
   redactSensitiveText,
   stripForbiddenCredentialFields,
 } from '../utils/safeUserDto';
+import { FACULTY_KTCS, FACULTY_O_TO, normalizeFacultyName } from '../utils/classHelper';
+import type { FacultyCatalogItem } from '../types';
 
 // Persistent storage file for non-production local fallback only
 const DATA_STORE_PATH = path.join(process.cwd(), '.app_data_storage.json');
@@ -3132,6 +3134,449 @@ export async function reconcileCoreTablesWithCanonical(): Promise<{
     repaired,
   };
 }
+
+// ============================================================
+// UNIFIED FACULTY MASTER DATABASE (CSDL KHOA THỐNG NHẤT)
+// ============================================================
+const UNIFIED_FACULTIES_CONFIG_KEY = 'master_catalog:faculties';
+
+function buildDefaultFaculties(): FacultyCatalogItem[] {
+  const now = new Date().toISOString();
+  return [
+    {
+      id: 'fac-ktcs',
+      code: 'KTCS',
+      name: FACULTY_KTCS,
+      shortName: 'KTCS',
+      description: 'Khoa chuyên ngành Kỹ thuật cơ sở',
+      isActive: true,
+      isSystemDefault: true,
+      createdBy: 'system',
+      updatedBy: 'system',
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: 'fac-oto',
+      code: 'OTO',
+      name: FACULTY_O_TO,
+      shortName: 'Ô tô',
+      description: 'Khoa chuyên ngành Công nghệ Kỹ thuật Ô tô',
+      isActive: true,
+      isSystemDefault: true,
+      createdBy: 'system',
+      updatedBy: 'system',
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+}
+
+let memoryFacultiesCatalog: FacultyCatalogItem[] = buildDefaultFaculties();
+
+function generateFacultyCodeFromName(name: string, existingCodes: Set<string>): string {
+  const clean = name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'D')
+    .replace(/^khoa\s+/i, '')
+    .trim();
+  const words = clean.split(/[^A-Za-z0-9]+/).filter(Boolean);
+  let base =
+    words.length >= 2
+      ? words.map((w) => w[0]).join('').toUpperCase().slice(0, 8)
+      : clean.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8);
+  if (!base) base = 'KHOA';
+  let candidate = base;
+  let seq = 2;
+  while (existingCodes.has(candidate)) {
+    candidate = `${base}${seq++}`;
+  }
+  return candidate;
+}
+
+async function readStoredFacultiesRaw(): Promise<FacultyCatalogItem[] | null> {
+  if (db) {
+    try {
+      const rows = await db
+        .select()
+        .from(systemConfig)
+        .where(eq(systemConfig.configKey, UNIFIED_FACULTIES_CONFIG_KEY))
+        .limit(1);
+      if (rows[0]?.configJson && Array.isArray(rows[0].configJson)) {
+        return rows[0].configJson as FacultyCatalogItem[];
+      }
+      return null;
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('readStoredFacultiesRaw', err);
+    }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('readStoredFacultiesRaw:no_db');
+  }
+  return memoryFacultiesCatalog;
+}
+
+async function writeStoredFacultiesRaw(
+  list: FacultyCatalogItem[],
+  updatedBy: string = 'admin'
+): Promise<FacultyCatalogItem[]> {
+  if (db) {
+    try {
+      const existingRows = await db
+        .select()
+        .from(systemConfig)
+        .where(eq(systemConfig.configKey, UNIFIED_FACULTIES_CONFIG_KEY))
+        .limit(1);
+      const nextVersion = (existingRows[0]?.version ?? 0) + 1;
+      const now = new Date();
+      await db
+        .insert(systemConfig)
+        .values({
+          configKey: UNIFIED_FACULTIES_CONFIG_KEY,
+          configJson: list,
+          version: nextVersion,
+          updatedBy,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: systemConfig.configKey,
+          set: {
+            configJson: list,
+            version: nextVersion,
+            updatedBy,
+            updatedAt: now,
+          },
+        });
+      memoryFacultiesCatalog = list;
+      return list;
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('writeStoredFacultiesRaw', err);
+    }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('writeStoredFacultiesRaw:no_db');
+  }
+  memoryFacultiesCatalog = [...list];
+  return memoryFacultiesCatalog;
+}
+
+export async function getAllFaculties(options?: { activeOnly?: boolean }): Promise<FacultyCatalogItem[]> {
+  const [stored, subjects, students, classes] = await Promise.all([
+    readStoredFacultiesRaw(),
+    getAllMonHoc(),
+    getAllSinhVien(),
+    getAllLop(),
+  ]);
+
+  let list: FacultyCatalogItem[] =
+    stored && stored.length > 0 ? stored.map((f) => ({ ...f })) : buildDefaultFaculties();
+
+  // Discover any existing faculties in DB tables that haven't been registered yet (read-only hydration)
+  const knownLower = new Set(list.map((f) => f.name.trim().toLowerCase()));
+  const existingCodes = new Set(list.map((f) => f.code.trim().toUpperCase()));
+  const discoveredNames: string[] = [];
+
+  const collect = (raw?: string | null) => {
+    const clean = (raw || '').trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!knownLower.has(key)) {
+      knownLower.add(key);
+      discoveredNames.push(clean);
+    }
+  };
+
+  subjects.forEach((s: any) => {
+    collect(s.khoaPhuTrach);
+    collect(s.khoa);
+  });
+  students.forEach((sv: any) => collect(sv.khoa));
+  classes.forEach((c: any) => collect(c.khoa));
+
+  if (discoveredNames.length > 0) {
+    const now = new Date().toISOString();
+    for (const name of discoveredNames) {
+      const code = generateFacultyCodeFromName(name, existingCodes);
+      existingCodes.add(code);
+      list.push({
+        id: `fac-${code.toLowerCase()}`,
+        code,
+        name,
+        shortName: code,
+        description: 'Đồng bộ từ dữ liệu môn học / sinh viên hiện có',
+        isActive: true,
+        isSystemDefault: false,
+        createdBy: 'system',
+        updatedBy: 'system',
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+  }
+
+  // Persist initial seed once if not stored yet in PostgreSQL
+  if (!stored && db) {
+    try {
+      await writeStoredFacultiesRaw(list, 'system');
+    } catch {
+      // Non-fatal on read path
+    }
+  }
+
+  const subjectCountMap = new Map<string, number>();
+  const studentCountMap = new Map<string, number>();
+  const classCountMap = new Map<string, number>();
+
+  for (const s of subjects as any[]) {
+    const key = (s.khoaPhuTrach || s.khoa || '').trim().toLowerCase();
+    if (key) subjectCountMap.set(key, (subjectCountMap.get(key) || 0) + 1);
+  }
+  for (const sv of students as any[]) {
+    const key = (sv.khoa || '').trim().toLowerCase();
+    if (key) studentCountMap.set(key, (studentCountMap.get(key) || 0) + 1);
+  }
+  for (const c of classes as any[]) {
+    const key = (c.khoa || '').trim().toLowerCase();
+    if (key) classCountMap.set(key, (classCountMap.get(key) || 0) + 1);
+  }
+
+  const enriched = list
+    .map((f) => {
+      const key = f.name.trim().toLowerCase();
+      return {
+        ...f,
+        isActive: f.isActive !== false,
+        subjectCount: subjectCountMap.get(key) || 0,
+        studentCount: studentCountMap.get(key) || 0,
+        classCount: classCountMap.get(key) || 0,
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+
+  if (options?.activeOnly) {
+    return enriched.filter((f) => f.isActive);
+  }
+  return enriched;
+}
+
+async function cascadeFacultyRenameAcrossTables(
+  oldName: string,
+  newName: string
+): Promise<{ subjects: number; students: number; classes: number; users: number }> {
+  const counts = { subjects: 0, students: 0, classes: 0, users: 0 };
+  const cleanOld = oldName.trim();
+  const cleanNew = newName.trim();
+  if (!cleanOld || !cleanNew || cleanOld === cleanNew) return counts;
+
+  if (db) {
+    try {
+      const sRes1 = await db
+        .update(monHoc)
+        .set({ khoaPhuTrach: cleanNew })
+        .where(ilike(monHoc.khoaPhuTrach, cleanOld))
+        .returning({ maMH: monHoc.maMH });
+      const sRes2 = await db
+        .update(monHoc)
+        .set({ khoa: cleanNew })
+        .where(ilike(monHoc.khoa, cleanOld))
+        .returning({ maMH: monHoc.maMH });
+      counts.subjects = Math.max(sRes1.length, sRes2.length);
+
+      const svRes = await db
+        .update(sinhVien)
+        .set({ khoa: cleanNew })
+        .where(ilike(sinhVien.khoa, cleanOld))
+        .returning({ maSV: sinhVien.maSV });
+      counts.students = svRes.length;
+
+      const cRes = await db
+        .update(lop)
+        .set({ khoa: cleanNew })
+        .where(ilike(lop.khoa, cleanOld))
+        .returning({ lopID: lop.lopID });
+      counts.classes = cRes.length;
+
+      const uRes = await db
+        .update(users)
+        .set({ faculty: cleanNew })
+        .where(ilike(users.faculty, cleanOld))
+        .returning({ id: users.id });
+      counts.users = uRes.length;
+    } catch (err) {
+      dbModule.assertNoJsonFallbackInProduction('cascadeFacultyRenameAcrossTables', err);
+    }
+  } else {
+    dbModule.assertNoJsonFallbackInProduction('cascadeFacultyRenameAcrossTables:no_db');
+  }
+
+  const oldLower = cleanOld.toLowerCase();
+  memoryMonHoc.forEach((m) => {
+    let changed = false;
+    if ((m.khoaPhuTrach || '').trim().toLowerCase() === oldLower) {
+      m.khoaPhuTrach = cleanNew;
+      changed = true;
+    }
+    if ((m.khoa || '').trim().toLowerCase() === oldLower) {
+      m.khoa = cleanNew;
+      changed = true;
+    }
+    if (changed && !db) counts.subjects++;
+  });
+  memorySinhVien.forEach((sv) => {
+    if ((sv.khoa || '').trim().toLowerCase() === oldLower) {
+      sv.khoa = cleanNew;
+      if (!db) counts.students++;
+    }
+  });
+  memoryLop.forEach((l) => {
+    if ((l.khoa || '').trim().toLowerCase() === oldLower) {
+      l.khoa = cleanNew;
+      if (!db) counts.classes++;
+    }
+  });
+  memoryUsers.forEach((u) => {
+    if ((u.faculty || '').trim().toLowerCase() === oldLower) {
+      u.faculty = cleanNew;
+      if (!db) counts.users++;
+    }
+  });
+  saveToDisk();
+
+  return counts;
+}
+
+export async function upsertFaculty(
+  input: {
+    id?: string;
+    code?: string;
+    name: string;
+    shortName?: string;
+    description?: string;
+    isActive?: boolean;
+  },
+  actor: string = 'admin'
+): Promise<{ faculty: FacultyCatalogItem; cascaded?: { subjects: number; students: number; classes: number; users: number } }> {
+  const cleanName = String(input.name || '').trim().replace(/\s+/g, ' ');
+  if (!cleanName || cleanName.length > 150) {
+    throw new Error('Tên khoa không được để trống và tối đa 150 ký tự.');
+  }
+
+  const current = await getAllFaculties();
+  const baseList: FacultyCatalogItem[] = current.map(({ subjectCount, studentCount, classCount, ...rest }) => rest);
+
+  const existingById = input.id ? baseList.find((f) => f.id === input.id) : undefined;
+  const existingCodes = new Set(
+    baseList.filter((f) => f.id !== existingById?.id).map((f) => f.code.trim().toUpperCase())
+  );
+
+  let cleanCode = String(input.code || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '_');
+  if (!cleanCode) {
+    cleanCode = existingById?.code || generateFacultyCodeFromName(cleanName, existingCodes);
+  }
+  if (!/^[A-Z0-9_-]{2,24}$/.test(cleanCode)) {
+    throw new Error('Mã khoa chỉ gồm chữ cái không dấu, số, gạch dưới hoặc gạch nối (2–24 ký tự).');
+  }
+  if (existingCodes.has(cleanCode)) {
+    throw new Error(`Mã khoa "${cleanCode}" đã tồn tại trong CSDL thống nhất.`);
+  }
+
+  const duplicateName = baseList.find(
+    (f) => f.name.trim().toLowerCase() === cleanName.toLowerCase() && f.id !== existingById?.id
+  );
+  if (duplicateName) {
+    throw new Error(`Tên khoa "${cleanName}" đã tồn tại trong CSDL thống nhất.`);
+  }
+
+  const now = new Date().toISOString();
+  let cascaded: { subjects: number; students: number; classes: number; users: number } | undefined;
+
+  if (existingById) {
+    const oldName = existingById.name;
+    const updatedItem: FacultyCatalogItem = {
+      ...existingById,
+      code: cleanCode,
+      name: cleanName,
+      shortName: input.shortName !== undefined ? String(input.shortName).trim() : existingById.shortName,
+      description: input.description !== undefined ? String(input.description).trim() : existingById.description,
+      isActive: input.isActive !== undefined ? Boolean(input.isActive) : existingById.isActive,
+      updatedBy: actor,
+      updatedAt: now,
+    };
+    const nextList = baseList.map((f) => (f.id === existingById.id ? updatedItem : f));
+    await writeStoredFacultiesRaw(nextList, actor);
+    if (oldName.trim().toLowerCase() !== cleanName.toLowerCase()) {
+      cascaded = await cascadeFacultyRenameAcrossTables(oldName, cleanName);
+    }
+    return { faculty: updatedItem, cascaded };
+  }
+
+  const createdItem: FacultyCatalogItem = {
+    id: `fac-${cleanCode.toLowerCase()}-${Date.now().toString(36)}`,
+    code: cleanCode,
+    name: cleanName,
+    shortName: input.shortName ? String(input.shortName).trim() : cleanCode,
+    description: input.description ? String(input.description).trim() : '',
+    isActive: input.isActive !== undefined ? Boolean(input.isActive) : true,
+    isSystemDefault: false,
+    createdBy: actor,
+    updatedBy: actor,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await writeStoredFacultiesRaw([...baseList, createdItem], actor);
+  return { faculty: createdItem };
+}
+
+export async function deleteFaculty(id: string, actor: string = 'admin'): Promise<{ deleted: FacultyCatalogItem }> {
+  const current = await getAllFaculties();
+  const target = current.find((f) => f.id === id);
+  if (!target) {
+    throw new Error('Không tìm thấy khoa trong danh mục thống nhất.');
+  }
+
+  const totalRefs = (target.subjectCount || 0) + (target.studentCount || 0) + (target.classCount || 0);
+  if (totalRefs > 0) {
+    throw new Error(
+      `Không thể xóa "${target.name}" vì đang được sử dụng bởi ${target.subjectCount || 0} môn học, ${target.studentCount || 0} sinh viên, ${target.classCount || 0} lớp.`
+    );
+  }
+
+  const nextList = current
+    .filter((f) => f.id !== id)
+    .map(({ subjectCount, studentCount, classCount, ...rest }) => rest);
+  await writeStoredFacultiesRaw(nextList, actor);
+  return { deleted: target };
+}
+
+export async function resolveAndRegisterUnifiedFaculty(
+  rawFaculty: string | undefined | null,
+  options?: { allowAutoRegister?: boolean; actor?: string }
+): Promise<string> {
+  const normalized = normalizeFacultyName(rawFaculty);
+  if (!normalized) return '';
+  const all = await getAllFaculties();
+  const matched = all.find(
+    (f) =>
+      f.name.trim().toLowerCase() === normalized.toLowerCase() ||
+      f.code.trim().toLowerCase() === normalized.toLowerCase()
+  );
+  if (matched) return matched.name;
+
+  if (options?.allowAutoRegister) {
+    const { faculty } = await upsertFaculty(
+      {
+        name: normalized,
+        description: 'Tạo tự động từ CSDL môn học bởi quản trị viên',
+      },
+      options.actor || 'admin'
+    );
+    return faculty.name;
+  }
+  return normalized;
+}
+
 
 
 

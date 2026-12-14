@@ -1,4 +1,4 @@
-import { User, CreateUserPayload, UpdateUserPayload, SinhVien, Diem, RenLuyen, ThoiKhoaBieu, ThiLaiHocLai, GpaSummary, HocKy, NamHoc, Lop, DiemDanh, ThongBaoKiemTra, MonHoc, NghiLe } from '../types';
+import { User, CreateUserPayload, UpdateUserPayload, FacultyCatalogItem, SinhVien, Diem, RenLuyen, ThoiKhoaBieu, ThiLaiHocLai, GpaSummary, HocKy, NamHoc, Lop, DiemDanh, ThongBaoKiemTra, MonHoc, NghiLe } from '../types';
 const API_BASE = '/api';
 
 // In-memory only auth & CSRF tokens (zero auth tokens stored in localStorage/sessionStorage)
@@ -1110,6 +1110,66 @@ export const apiService = {
         code: 'SERVICE_UNAVAILABLE',
         message: 'Cơ sở dữ liệu hiện không khả dụng. Vui lòng thử lại sau.',
       };
+    }
+  },
+  async getFaculties(activeOnly?: boolean): Promise<{ success: boolean; data: FacultyCatalogItem[]; message?: string }> {
+    try {
+      const qs = activeOnly ? '?activeOnly=true' : '';
+      const res = await authFetch(`${API_BASE}/faculties${qs}`);
+      const json = await res.json().catch(() => null);
+      if (json && json.success && Array.isArray(json.data)) return json;
+      return { success: false, data: [], message: json?.message || 'Không thể tải danh mục khoa thống nhất' };
+    } catch {
+      return { success: false, data: [], message: 'Lỗi kết nối khi tải danh mục khoa' };
+    }
+  },
+  async createFaculty(data: {
+    code?: string;
+    name: string;
+    shortName?: string;
+    description?: string;
+    isActive?: boolean;
+  }): Promise<{ success: boolean; message: string; data?: FacultyCatalogItem }> {
+    try {
+      const res = await authFetch(`${API_BASE}/faculties`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      });
+      return await res.json();
+    } catch {
+      return { success: false, message: 'Không thể thêm khoa mới' };
+    }
+  },
+  async updateFaculty(
+    id: string,
+    data: {
+      code?: string;
+      name: string;
+      shortName?: string;
+      description?: string;
+      isActive?: boolean;
+    }
+  ): Promise<{ success: boolean; message: string; data?: FacultyCatalogItem }> {
+    try {
+      const res = await authFetch(`${API_BASE}/faculties/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      });
+      return await res.json();
+    } catch {
+      return { success: false, message: 'Không thể cập nhật thông tin khoa' };
+    }
+  },
+  async deleteFaculty(id: string): Promise<{ success: boolean; message: string }> {
+    try {
+      const res = await authFetch(`${API_BASE}/faculties/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      return await res.json();
+    } catch {
+      return { success: false, message: 'Không thể xóa khoa' };
     }
   },
 };
