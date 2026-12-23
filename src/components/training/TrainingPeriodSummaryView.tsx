@@ -6,7 +6,6 @@ import {
   Award,
   ClipboardCheck,
   Sparkles,
-  Layers,
 } from 'lucide-react';
 import {
   PeriodSummaryResponse,
@@ -446,19 +445,6 @@ export const TrainingPeriodSummaryView: React.FC<TrainingPeriodSummaryViewProps>
             <span>Xuất Excel Tổng hợp</span>
           </button>
         </div>
-      </div>
-
-      {/* Policy Formula Reference Banner */}
-      <div className="px-3 py-2 rounded border border-blue-200 dark:border-blue-900/70 bg-blue-50/70 dark:bg-blue-950/30 text-[11px] text-slate-700 dark:text-slate-300 flex flex-wrap items-center gap-x-4 gap-y-1">
-        <span className="font-semibold text-blue-800 dark:text-blue-300 inline-flex items-center gap-1">
-          <Layers className="w-3.5 h-3.5" />
-          Nguyên tắc tổng hợp quy chế:
-        </span>
-        <span>Điểm tháng = Nhóm I (≤35) + Nhóm II Kỷ luật & Chuyên cần (≤35) + Nhóm III Hoạt động (≤30), tối đa 100</span>
-        <span>·</span>
-        <span>Quý / Học kỳ = Trung bình các tháng có phát sinh đánh giá</span>
-        <span>·</span>
-        <span>Năm học = Trung bình HK1 & HK2 (làm tròn 0,1)</span>
       </div>
 
       <MetricStrip

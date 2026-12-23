@@ -1,21 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Bell,
-  BookOpen,
+  AlertOctagon,
+  AlertTriangle,
   Building,
   Calendar,
   ChevronRight,
   Download,
   Eye,
-  Filter,
-  GraduationCap,
+  Info,
   RotateCcw,
-  ShieldAlert,
-  UserCheck,
+  SlidersHorizontal,
+  X,
 } from 'lucide-react';
 import {
   Diem,
   DiemDanh,
+  FacultyCatalogItem,
   HocKy,
   MonHoc,
   RenLuyen,
@@ -23,16 +23,16 @@ import {
   ThiLaiHocLai,
   ThoiKhoaBieu,
   ThongBaoKiemTra,
-  FacultyCatalogItem,
 } from '../../../types';
-import { convertGradeScale, getTrainingClassification } from '../../../utils/gradeHelper';
+import {
+  convertGradeScale,
+  getAcademicClassification,
+  getTrainingClassification,
+} from '../../../utils/gradeHelper';
 import { SPECIALIZED_FACULTIES } from '../../../utils/classHelper';
-import { EmptyState, PaginationBar } from '../../common';
-import { AcademicGradeStatsCard } from '../AcademicGradeStatsCard';
-import { DashboardAlertCenter } from './DashboardAlertCenter';
+import { EmptyState } from '../../common';
 import { DashboardKpiItem, DashboardKpiRow } from './DashboardKpiRow';
 import {
-  DashboardAlertItem,
   ExportCurrentFilterRequest,
   formatShortDateVi,
   getTimePresetLabel,
@@ -60,6 +60,54 @@ interface AdminOverviewDashboardProps {
   onExportWithFilters: (req: ExportCurrentFilterRequest) => void;
 }
 
+type IntelligenceTab = 'ACADEMIC' | 'GRADE_PROGRESS' | 'ATTENDANCE' | 'CONDUCT';
+type ActionTab = 'ALERTS' | 'EXAMS_NOTICES';
+type PriorityRank = 'CRITICAL' | 'HIGH' | 'MEDIUM';
+
+interface PriorityAlertItem {
+  id: string;
+  priority: PriorityRank;
+  title: string;
+  scope: string;
+  actionLabel: string;
+  targetView?: string;
+  className?: string;
+}
+
+const PRIORITY_META: Record<
+  PriorityRank,
+  {
+    label: string;
+    order: number;
+    textClass: string;
+    Icon: React.ComponentType<{ className?: string }>;
+  }
+> = {
+  CRITICAL: {
+    label: 'Khẩn cấp',
+    order: 0,
+    textClass: 'text-rose-700 dark:text-rose-400',
+    Icon: AlertOctagon,
+  },
+  HIGH: {
+    label: 'Cao',
+    order: 1,
+    textClass: 'text-amber-700 dark:text-amber-400',
+    Icon: AlertTriangle,
+  },
+  MEDIUM: {
+    label: 'Trung bình',
+    order: 2,
+    textClass: 'text-blue-700 dark:text-blue-400',
+    Icon: Info,
+  },
+};
+
+function calcPct(part: number, total: number): number {
+  if (total <= 0) return 0;
+  return Math.round((part / total) * 1000) / 10;
+}
+
 export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
   activeSemester,
   semesters,
@@ -78,25 +126,29 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
   onOpenClassDrilldown,
   onExportWithFilters,
 }) => {
-  // Global Time & Hierarchical Scope Filters
+  // Primary visible filters (3 only: Học kỳ, Khoa, Lớp)
+  const [filterSemester, setFilterSemester] = useState<string>('ALL');
+  const [filterFaculty, setFilterFaculty] = useState<string>('ALL');
+  const [filterClass, setFilterClass] = useState<string>('ALL');
+
+  // Secondary filters inside Advanced Filter Drawer
+  const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
   const [timePreset, setTimePreset] = useState<GlobalTimePreset>('SEMESTER');
   const [customStart, setCustomStart] = useState<string>('');
   const [customEnd, setCustomEnd] = useState<string>('');
-  const [filterSemester, setFilterSemester] = useState<string>('ALL');
   const [filterCampus, setFilterCampus] = useState<string>('ALL');
-  const [filterFaculty, setFilterFaculty] = useState<string>('ALL');
-  const [filterClass, setFilterClass] = useState<string>('ALL');
   const [filterSubject, setFilterSubject] = useState<string>('ALL');
+
   const currentCalMonth = new Date().getMonth() + 1;
   const latestTrainingMonthKey = useMemo(() => {
-    const validRecords = trainingPoints.filter(
+    const valid = trainingPoints.filter(
       (r) => typeof r.thang === 'number' && r.thang >= 1 && r.thang <= 12
     );
-    if (validRecords.length === 0) return '';
-    if (validRecords.some((r) => r.thang === currentCalMonth)) {
+    if (valid.length === 0) return '';
+    if (valid.some((r) => r.thang === currentCalMonth)) {
       return String(currentCalMonth);
     }
-    const latest = [...validRecords].sort(
+    const latest = [...valid].sort(
       (a, b) => (Number(b.nam) || 0) - (Number(a.nam) || 0) || b.thang - a.thang
     )[0];
     return String(latest.thang);
@@ -118,12 +170,22 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
     }
   }, [latestTrainingMonthKey]);
 
-  // Action queue table state
-  const [queueSearch, setQueueSearch] = useState<string>('');
-  const [queuePage, setQueuePage] = useState<number>(1);
-  const [queuePageSize, setQueuePageSize] = useState<number>(8);
+  // Escape key closes drawer
+  useEffect(() => {
+    if (!isDrawerOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsDrawerOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isDrawerOpen]);
 
-  // Dynamic catalog options strictly from existing DB records
+  // Main Command Center Tab States
+  const [intelTab, setIntelTab] = useState<IntelligenceTab>('ACADEMIC');
+  const [actionTab, setActionTab] = useState<ActionTab>('ALERTS');
+  const [attentionSearch, setAttentionSearch] = useState<string>('');
+
+  // Dynamic Filter Catalogs (100% from real DB records)
   const availableSemesters = useMemo(() => {
     const map = new Map<string, string>();
     semesters.forEach((hk) => {
@@ -159,7 +221,10 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
 
   const availableFaculties = useMemo(() => {
     const set = new Set<string>();
-    const active = (faculties || []).filter((f) => f.isActive !== false).map((f) => f.name.trim()).filter(Boolean);
+    const active = (faculties || [])
+      .filter((f) => f.isActive !== false)
+      .map((f) => f.name.trim())
+      .filter(Boolean);
     if (active.length > 0) {
       active.forEach((f) => set.add(f));
     } else {
@@ -185,7 +250,12 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
   const availableSubjects = useMemo(() => {
     const map = new Map<string, string>();
     subjects.forEach((sub) => {
-      if (filterFaculty !== 'ALL' && sub.khoa && sub.khoa !== filterFaculty && sub.khoaPhuTrach !== filterFaculty) {
+      if (
+        filterFaculty !== 'ALL' &&
+        sub.khoa &&
+        sub.khoa !== filterFaculty &&
+        sub.khoaPhuTrach !== filterFaculty
+      ) {
         return;
       }
       if (filterClass !== 'ALL' && sub.lop && sub.lop !== 'all' && sub.lop !== filterClass) {
@@ -202,34 +272,39 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
   }, [subjects, grades, filterFaculty, filterClass]);
 
   const availableMonths = useMemo(() => {
-    const set = new Set<number>([new Date().getMonth() + 1]);
+    const set = new Set<number>([currentCalMonth]);
     trainingPoints.forEach((r) => {
       if (typeof r.thang === 'number' && r.thang >= 1 && r.thang <= 12) set.add(r.thang);
     });
     return Array.from(set).sort((a, b) => a - b);
-  }, [trainingPoints]);
+  }, [trainingPoints, currentCalMonth]);
 
-  const hasActiveFilters =
-    timePreset !== 'SEMESTER' ||
+  const defaultMonthKey = latestTrainingMonthKey || String(currentCalMonth);
+  const advancedFilterCount =
+    (timePreset !== 'SEMESTER' ? 1 : 0) +
+    (filterCampus !== 'ALL' ? 1 : 0) +
+    (filterSubject !== 'ALL' ? 1 : 0) +
+    (filterMonth !== defaultMonthKey ? 1 : 0);
+
+  const hasAnyFilter =
     filterSemester !== 'ALL' ||
-    filterCampus !== 'ALL' ||
     filterFaculty !== 'ALL' ||
     filterClass !== 'ALL' ||
-    filterSubject !== 'ALL';
+    advancedFilterCount > 0;
 
   const handleResetFilters = () => {
+    setFilterSemester('ALL');
+    setFilterFaculty('ALL');
+    setFilterClass('ALL');
     setTimePreset('SEMESTER');
     setCustomStart('');
     setCustomEnd('');
-    setFilterSemester('ALL');
     setFilterCampus('ALL');
-    setFilterFaculty('ALL');
-    setFilterClass('ALL');
     setFilterSubject('ALL');
-    setQueuePage(1);
+    setFilterMonth(defaultMonthKey);
   };
 
-  // Filtered Core Entities (Global Filter applies consistently across all KPIs, tables, alerts)
+  // Filtered Core Data (Single Source of Truth)
   const scopedStudents = useMemo(() => {
     return students.filter((s) => {
       if (campusClassSet && (!s.lop || !campusClassSet.has(s.lop))) return false;
@@ -268,16 +343,20 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
   }, [attendanceList, scopedStudentIds, filterSubject, timePreset, customStart, customEnd]);
 
   const scopedExamNotices = useMemo(() => {
-    return examNotices.filter((n) => {
-      if (filterSubject !== 'ALL' && n.maMH !== filterSubject) return false;
-      if (filterClass !== 'ALL' && n.lop && n.lop !== filterClass) return false;
-      if (filterSemester !== 'ALL' && n.hocKy && n.hocKy !== filterSemester) return false;
-      if (timePreset !== 'SEMESTER') {
-        const refDate = n.ngayKiemTra || n.createdAt;
-        if (!isDateWithinGlobalTime(refDate, timePreset, customStart, customEnd)) return false;
-      }
-      return true;
-    });
+    return examNotices
+      .filter((n) => {
+        if (filterSubject !== 'ALL' && n.maMH !== filterSubject) return false;
+        if (filterClass !== 'ALL' && n.lop && n.lop !== filterClass) return false;
+        if (filterSemester !== 'ALL' && n.hocKy && n.hocKy !== filterSemester) return false;
+        if (timePreset !== 'SEMESTER') {
+          const refDate = n.ngayKiemTra || n.createdAt;
+          if (!isDateWithinGlobalTime(refDate, timePreset, customStart, customEnd)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) =>
+        (b.ngayKiemTra || b.createdAt || '').localeCompare(a.ngayKiemTra || a.createdAt || '')
+      );
   }, [examNotices, filterSubject, filterClass, filterSemester, timePreset, customStart, customEnd]);
 
   const scopedRetakes = useMemo(() => {
@@ -294,25 +373,33 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
 
   const targetTrainingMonth = useMemo(() => {
     if (timePreset === 'TODAY' || timePreset === 'WEEK' || timePreset === 'MONTH') {
-      return new Date().getMonth() + 1;
+      return currentCalMonth;
     }
     return Number(filterMonth);
-  }, [timePreset, filterMonth]);
+  }, [timePreset, filterMonth, currentCalMonth]);
+
+  const scopedTrainingAllMonths = useMemo(() => {
+    return trainingPoints.filter((r) => scopedStudentIds.has((r.maSV || '').toLowerCase()));
+  }, [trainingPoints, scopedStudentIds]);
 
   const scopedTraining = useMemo(() => {
-    return trainingPoints.filter((r) => {
-      if (!scopedStudentIds.has((r.maSV || '').toLowerCase())) return false;
-      if (!Number.isNaN(targetTrainingMonth) && r.thang !== targetTrainingMonth) return false;
-      return true;
-    });
-  }, [trainingPoints, scopedStudentIds, targetTrainingMonth]);
+    return scopedTrainingAllMonths.filter(
+      (r) => !Number.isNaN(targetTrainingMonth) && r.thang === targetTrainingMonth
+    );
+  }, [scopedTrainingAllMonths, targetTrainingMonth]);
 
-  // Academic KPI Summary
-  const academicMetrics = useMemo(() => {
+  // 1. Academic Intelligence Metrics (Student-level GPA + Distribution)
+  const academicIntel = useMemo(() => {
+    const studentMap = new Map<
+      string,
+      { w4: number; w10: number; credits: number; failedCount: number }
+    >();
     let sum4 = 0;
-    let passed = 0;
-    let failed = 0;
-    let validCount = 0;
+    let sum10 = 0;
+    let count10 = 0;
+    let validGrades = 0;
+    let passedGrades = 0;
+    let failedGrades = 0;
 
     scopedGrades.forEach((g) => {
       const s4 =
@@ -322,132 +409,203 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
           ? convertGradeScale(g.diemTongKet10).thang4
           : null;
       if (s4 === null) return;
-      validCount++;
+      const s10 =
+        typeof g.diemTongKet10 === 'number' && !Number.isNaN(g.diemTongKet10)
+          ? g.diemTongKet10
+          : null;
+      const credits = g.soTinChi && g.soTinChi > 0 ? g.soTinChi : 3;
+
+      validGrades++;
       sum4 += s4;
-      if (s4 >= 1.0) passed++;
-      else failed++;
+      if (s10 !== null) {
+        sum10 += s10;
+        count10++;
+      }
+      const isPass = s4 >= 1.0 && g.trangThai !== 'FAILED';
+      if (isPass) passedGrades++;
+      else failedGrades++;
+
+      const id = (g.maSV || '').toLowerCase();
+      if (id) {
+        const entry = studentMap.get(id) || { w4: 0, w10: 0, credits: 0, failedCount: 0 };
+        entry.w4 += s4 * credits;
+        if (s10 !== null) entry.w10 += s10 * credits;
+        entry.credits += credits;
+        if (!isPass) entry.failedCount += 1;
+        studentMap.set(id, entry);
+      }
     });
 
+    const studentGpaByCode = new Map<string, number>();
+    const studentFailedByCode = new Map<string, number>();
+    const tiers = { xuatSac: 0, gioi: 0, kha: 0, trungBinh: 0, chuaDat: 0 };
+    let achievedStudents = 0;
+
+    studentMap.forEach((entry, id) => {
+      if (entry.credits <= 0) return;
+      const gpa4 = Math.round((entry.w4 / entry.credits) * 100) / 100;
+      studentGpaByCode.set(id, gpa4);
+      studentFailedByCode.set(id, entry.failedCount);
+      if (gpa4 >= 1.0 && entry.failedCount === 0) achievedStudents++;
+
+      const rank = getAcademicClassification(gpa4, entry.credits);
+      if (rank === 'Xuất sắc') tiers.xuatSac++;
+      else if (rank === 'Giỏi') tiers.gioi++;
+      else if (rank === 'Khá') tiers.kha++;
+      else if (rank === 'Kém' || gpa4 < 1.0) tiers.chuaDat++;
+      else tiers.trungBinh++;
+    });
+
+    const evaluatedStudents = studentGpaByCode.size;
     return {
-      validCount,
-      passed,
-      failed,
-      avg4: validCount > 0 ? Math.round((sum4 / validCount) * 100) / 100 : null,
-      passRate: validCount > 0 ? Math.round((passed / validCount) * 1000) / 10 : null,
+      hasData: validGrades > 0,
+      avg4: validGrades > 0 ? Math.round((sum4 / validGrades) * 100) / 100 : null,
+      avg10: count10 > 0 ? Math.round((sum10 / count10) * 100) / 100 : null,
+      evaluatedStudents,
+      achievedRate: evaluatedStudents > 0 ? calcPct(achievedStudents, evaluatedStudents) : null,
+      passRate: validGrades > 0 ? calcPct(passedGrades, validGrades) : null,
+      failedGrades,
+      tiers,
+      studentGpaByCode,
+      studentFailedByCode,
     };
   }, [scopedGrades]);
 
-  // Grade Entry Progress by Subject (detect incomplete classes/subjects)
-  const gradeEntryProgress = useMemo(() => {
+  // 2. Grade Entry Progress
+  const gradeProgress = useMemo(() => {
     const relevantSubjects = subjects.filter((sub) => {
       if (filterSubject !== 'ALL' && sub.maMH !== filterSubject) return false;
       if (filterSemester !== 'ALL' && sub.hocKy && sub.hocKy !== filterSemester) return false;
       if (filterClass !== 'ALL' && sub.lop && sub.lop !== 'all' && sub.lop !== filterClass) return false;
-      if (filterFaculty !== 'ALL' && sub.khoa && sub.khoa !== filterFaculty && sub.khoaPhuTrach !== filterFaculty) {
+      if (
+        filterFaculty !== 'ALL' &&
+        sub.khoa &&
+        sub.khoa !== filterFaculty &&
+        sub.khoaPhuTrach !== filterFaculty
+      ) {
         return false;
       }
       return true;
     });
 
-    const rows = relevantSubjects.map((sub) => {
-      const targetStudents = scopedStudents.filter(
-        (s) => !sub.lop || sub.lop === 'all' || s.lop === sub.lop
-      );
-      const targetIds = new Set(targetStudents.map((s) => s.maSV.toLowerCase()));
-      const gradedIds = new Set(
-        scopedGrades
-          .filter((g) => g.maMH === sub.maMH && targetIds.has((g.maSV || '').toLowerCase()))
-          .map((g) => g.maSV.toLowerCase())
-      );
-      const expected = targetStudents.length;
-      const entered = gradedIds.size;
-      const missing = Math.max(0, expected - entered);
-      const percent = expected > 0 ? Math.round((entered / expected) * 100) : 0;
-      return {
-        maMH: sub.maMH,
-        tenMH: sub.tenMH || sub.maMH,
-        lop: sub.lop && sub.lop !== 'all' ? sub.lop : 'Nhiều lớp',
-        expected,
-        entered,
-        missing,
-        percent,
-      };
-    });
-
-    // Sort incomplete subjects with expected students first
-    return rows
+    let totalExpected = 0;
+    let totalEntered = 0;
+    const rows = relevantSubjects
+      .map((sub) => {
+        const targetStudents = scopedStudents.filter(
+          (s) => !sub.lop || sub.lop === 'all' || s.lop === sub.lop
+        );
+        const targetIds = new Set(targetStudents.map((s) => s.maSV.toLowerCase()));
+        const gradedIds = new Set(
+          scopedGrades
+            .filter((g) => g.maMH === sub.maMH && targetIds.has((g.maSV || '').toLowerCase()))
+            .map((g) => g.maSV.toLowerCase())
+        );
+        const expected = targetStudents.length;
+        const entered = gradedIds.size;
+        totalExpected += expected;
+        totalEntered += entered;
+        return {
+          maMH: sub.maMH,
+          tenMH: sub.tenMH || sub.maMH,
+          lop: sub.lop && sub.lop !== 'all' ? sub.lop : 'Nhiều lớp',
+          expected,
+          entered,
+          missing: Math.max(0, expected - entered),
+          percent: expected > 0 ? Math.round((entered / expected) * 100) : 0,
+        };
+      })
       .filter((r) => r.expected > 0)
       .sort((a, b) => a.percent - b.percent || b.missing - a.missing);
+
+    const incompleteCount = rows.filter((r) => r.missing > 0).length;
+    return {
+      rows,
+      incompleteCount,
+      overallPct: totalExpected > 0 ? Math.round((totalEntered / totalExpected) * 100) : 0,
+      totalExpected,
+      totalEntered,
+    };
   }, [subjects, scopedStudents, scopedGrades, filterSubject, filterSemester, filterClass, filterFaculty]);
 
-  const incompleteGradeSubjects = useMemo(
-    () => gradeEntryProgress.filter((r) => r.missing > 0),
-    [gradeEntryProgress]
-  );
-
-  // Attendance Breakdown
-  const attendanceMetrics = useMemo(() => {
-    let totalMissedPeriods = 0;
-    let unexcusedPeriods = 0;
-    let excusedPeriods = 0;
-    const byStudent = new Map<
-      string,
-      { maSV: string; hoTen: string; lop: string; periods: number; unexcused: number }
-    >();
+  // 3. Attendance Intelligence
+  const attendanceIntel = useMemo(() => {
+    let totalMissed = 0;
+    let unexcused = 0;
+    let excused = 0;
+    const missedByStudent = new Map<string, number>();
+    const missedByClass = new Map<string, { lop: string; periods: number; studentsAtRisk: Set<string> }>();
 
     scopedAttendance.forEach((a) => {
-      const periods = Number(a.soTietNghi || 0);
-      totalMissedPeriods += periods;
-      if (a.coPhep) excusedPeriods += periods;
-      else unexcusedPeriods += periods;
+      const p = Number(a.soTietNghi || 0);
+      totalMissed += p;
+      if (a.coPhep) excused += p;
+      else unexcused += p;
 
-      const key = (a.maSV || '').toLowerCase();
-      if (!key) return;
-      const stu = scopedStudents.find((s) => s.maSV.toLowerCase() === key);
-      const curr = byStudent.get(key) || {
-        maSV: a.maSV,
-        hoTen: a.hoTenSV || stu?.hoTen || a.maSV,
-        lop: a.lop || stu?.lop || 'Chưa rõ lớp',
-        periods: 0,
-        unexcused: 0,
-      };
-      curr.periods += periods;
-      if (!a.coPhep) curr.unexcused += periods;
-      byStudent.set(key, curr);
+      const id = (a.maSV || '').toLowerCase();
+      if (!id) return;
+      const nextMissed = (missedByStudent.get(id) || 0) + p;
+      missedByStudent.set(id, nextMissed);
+
+      const stu = scopedStudents.find((s) => s.maSV.toLowerCase() === id);
+      const cls = a.lop || stu?.lop || 'Chưa rõ lớp';
+      const cEntry = missedByClass.get(cls) || { lop: cls, periods: 0, studentsAtRisk: new Set<string>() };
+      cEntry.periods += p;
+      if (nextMissed >= 6) cEntry.studentsAtRisk.add(id);
+      missedByClass.set(cls, cEntry);
     });
 
-    const studentAbsenceList = Array.from(byStudent.values()).sort((a, b) => b.periods - a.periods);
-    const highAbsenceStudents = studentAbsenceList.filter((s) => s.periods >= 6);
-    const criticalAbsenceStudents = studentAbsenceList.filter((s) => s.periods >= 9);
+    let atRiskCount = 0;
+    let criticalCount = 0;
+    missedByStudent.forEach((periods) => {
+      if (periods >= 9) criticalCount++;
+      if (periods >= 6) atRiskCount++;
+    });
+
+    // Estimate expected periods for attendance rate (each active student * 45 standard semester periods if schedule empty)
+    const schedulePeriods = schedule.reduce((sum, sch) => {
+      if (filterClass !== 'ALL' && sch.lop && sch.lop !== filterClass) return sum;
+      return sum + ((sch.soTinChi || 3) * 15);
+    }, 0);
+    const baselinePeriods = Math.max(
+      scopedStudents.length * 45,
+      schedulePeriods > 0 ? schedulePeriods * Math.max(1, Math.round(scopedStudents.length / Math.max(1, scopedClassSet.size))) : 0
+    );
+    const attendanceRate =
+      scopedStudents.length === 0
+        ? null
+        : baselinePeriods > 0
+        ? Math.max(0, Math.min(100, Math.round(((baselinePeriods - totalMissed) / baselinePeriods) * 1000) / 10))
+        : 100;
+
+    const topClassesByAbsence = Array.from(missedByClass.values())
+      .map((c) => ({ lop: c.lop, periods: c.periods, atRisk: c.studentsAtRisk.size }))
+      .sort((a, b) => b.periods - a.periods)
+      .slice(0, 5);
 
     return {
       recordCount: scopedAttendance.length,
-      totalMissedPeriods,
-      unexcusedPeriods,
-      excusedPeriods,
-      studentAbsenceList,
-      highAbsenceStudents,
-      criticalAbsenceStudents,
+      totalMissed,
+      unexcused,
+      excused,
+      atRiskCount,
+      criticalCount,
+      attendanceRate,
+      missedByStudent,
+      topClassesByAbsence,
     };
-  }, [scopedAttendance, scopedStudents]);
+  }, [scopedAttendance, scopedStudents, schedule, filterClass, scopedClassSet.size]);
 
-  // Training / Conduct Breakdown (reusing official getTrainingClassification)
-  const trainingMetrics = useMemo(() => {
-    if (scopedTraining.length === 0) {
-      return {
-        hasData: false,
-        total: 0,
-        avgScore: null as number | null,
-        counts: { xuatSac: 0, tot: 0, kha: 0, trungBinh: 0, yeuKem: 0 },
-        goodRate: 0,
-      };
-    }
-
-    let sum = 0;
+  // 4. Conduct / Training Intelligence + Multi-month Trend
+  const conductIntel = useMemo(() => {
     const counts = { xuatSac: 0, tot: 0, kha: 0, trungBinh: 0, yeuKem: 0 };
+    let sum = 0;
+    const scoreByStudent = new Map<string, number>();
+
     scopedTraining.forEach((r) => {
       const score = Number(r.diemRL || 0);
       sum += score;
+      scoreByStudent.set((r.maSV || '').toLowerCase(), score);
       const rank = getTrainingClassification(score);
       if (rank === 'Xuất sắc') counts.xuatSac++;
       else if (rank === 'Tốt') counts.tot++;
@@ -456,347 +614,323 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
       else counts.yeuKem++;
     });
 
+    // Monthly trend across available months in DB
+    const byMonth = new Map<string, { thang: number; nam: number; sum: number; count: number }>();
+    scopedTrainingAllMonths.forEach((r) => {
+      if (typeof r.thang !== 'number') return;
+      const nam = r.nam || new Date().getFullYear();
+      const key = `${nam}-${String(r.thang).padStart(2, '0')}`;
+      const curr = byMonth.get(key) || { thang: r.thang, nam, sum: 0, count: 0 };
+      curr.sum += Number(r.diemRL || 0);
+      curr.count += 1;
+      byMonth.set(key, curr);
+    });
+    const monthlyTrend = Array.from(byMonth.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .slice(-6)
+      .map(([, v]) => ({
+        label: `T${v.thang}`,
+        avg: Math.round((v.sum / v.count) * 10) / 10,
+        count: v.count,
+      }));
+
     const total = scopedTraining.length;
     return {
-      hasData: true,
+      hasData: total > 0,
       total,
-      avgScore: Math.round((sum / total) * 10) / 10,
+      avgScore: total > 0 ? Math.round((sum / total) * 10) / 10 : null,
+      goodExcellentPct: total > 0 ? calcPct(counts.xuatSac + counts.tot, total) : 0,
       counts,
-      goodRate: Math.round(((counts.xuatSac + counts.tot) / total) * 1000) / 10,
+      scoreByStudent,
+      monthlyTrend,
     };
-  }, [scopedTraining]);
+  }, [scopedTraining, scopedTrainingAllMonths]);
 
-  // Exams & Notifications split
-  const examItems = useMemo(
-    () => scopedExamNotices.filter((n) => n.loai !== 'THONG_BAO'),
-    [scopedExamNotices]
-  );
-  const announcementItems = useMemo(
-    () =>
-      [...scopedExamNotices].sort((a, b) =>
-        (b.createdAt || b.ngayKiemTra || '').localeCompare(a.createdAt || a.ngayKiemTra || '')
-      ),
-    [scopedExamNotices]
-  );
+  // Pending Retakes
   const pendingRetakes = useMemo(
     () => scopedRetakes.filter((r) => r.trangThai === 'CHO_DUYET'),
     [scopedRetakes]
   );
 
-  // Actionable Exception Queue (Students needing attention)
-  const actionQueueStudents = useMemo(() => {
+  // Section 4: Students Requiring Attention (Single Source of Truth)
+  const studentsAtRisk = useMemo(() => {
     const list: Array<{
       maSV: string;
       hoTen: string;
       lop: string;
-      khoa: string;
-      failedCount: number;
+      riskType: string;
+      priority: PriorityRank;
+      gpa4: number | null;
       missedPeriods: number;
-      lowTrainingScore: number | null;
-      severity: 'CRITICAL' | 'WARNING';
-      reasons: string[];
+      failedCount: number;
     }> = [];
 
     scopedStudents.forEach((st) => {
-      const code = st.maSV.toLowerCase();
-      const stGrades = scopedGrades.filter((g) => g.maSV.toLowerCase() === code);
-      const failedCount = stGrades.filter((g) => {
-        const s4 =
-          typeof g.diemThang4 === 'number' && !Number.isNaN(g.diemThang4)
-            ? g.diemThang4
-            : convertGradeScale(g.diemTongKet10 || 0).thang4;
-        return s4 < 1.0 || g.trangThai === 'FAILED';
-      }).length;
+      const id = st.maSV.toLowerCase();
+      const failedCount = academicIntel.studentFailedByCode.get(id) || 0;
+      const gpa4 = academicIntel.studentGpaByCode.has(id)
+        ? academicIntel.studentGpaByCode.get(id)!
+        : null;
+      const missedPeriods = attendanceIntel.missedByStudent.get(id) || 0;
+      const conductScore = conductIntel.scoreByStudent.has(id)
+        ? conductIntel.scoreByStudent.get(id)!
+        : null;
 
-      const stAtt = scopedAttendance.filter((a) => a.maSV.toLowerCase() === code);
-      const missedPeriods = stAtt.reduce((sum, a) => sum + Number(a.soTietNghi || 0), 0);
+      const tags: string[] = [];
+      if (failedCount > 0) tags.push(`Học vụ (${failedCount} môn F)`);
+      if (missedPeriods >= 6) tags.push('Chuyên cần');
+      if (conductScore !== null && conductScore < 50) tags.push(`Rèn luyện (${conductScore}đ)`);
 
-      const stRL = scopedTraining.filter((r) => r.maSV.toLowerCase() === code);
-      const recentRL = stRL.length > 0 ? stRL[stRL.length - 1].diemRL : null;
-      const lowTrainingScore = recentRL !== null && recentRL < 50 ? recentRL : null;
-
-      const reasons: string[] = [];
-      if (failedCount > 0) reasons.push(`Chưa đạt ${failedCount} học phần (< 1.0)`);
-      if (missedPeriods >= 6) reasons.push(`Vắng ${missedPeriods} tiết`);
-      if (lowTrainingScore !== null) reasons.push(`Điểm rèn luyện ${lowTrainingScore}đ (< 50)`);
-
-      if (reasons.length > 0) {
-        const isCritical = failedCount >= 2 || missedPeriods >= 9 || lowTrainingScore !== null;
+      if (tags.length > 0) {
+        const isCritical =
+          failedCount >= 2 ||
+          missedPeriods >= 9 ||
+          (conductScore !== null && conductScore < 50) ||
+          (gpa4 !== null && gpa4 < 1.0);
         list.push({
           maSV: st.maSV,
           hoTen: st.hoTen,
-          lop: st.lop || 'Chưa xếp lớp',
-          khoa: st.khoa || 'Chưa rõ khoa',
-          failedCount,
+          lop: st.lop || 'Chưa rõ lớp',
+          riskType: tags.join(' · '),
+          priority: isCritical ? 'CRITICAL' : 'HIGH',
+          gpa4,
           missedPeriods,
-          lowTrainingScore,
-          severity: isCritical ? 'CRITICAL' : 'WARNING',
-          reasons,
+          failedCount,
         });
       }
     });
 
     return list.sort((a, b) => {
-      if (a.severity !== b.severity) return a.severity === 'CRITICAL' ? -1 : 1;
+      if (a.priority !== b.priority) return a.priority === 'CRITICAL' ? -1 : 1;
       return b.failedCount - a.failedCount || b.missedPeriods - a.missedPeriods;
     });
-  }, [scopedStudents, scopedGrades, scopedAttendance, scopedTraining]);
+  }, [scopedStudents, academicIntel, attendanceIntel, conductIntel]);
 
-  const filteredQueueStudents = useMemo(() => {
-    const q = queueSearch.trim().toLowerCase();
-    if (!q) return actionQueueStudents;
-    return actionQueueStudents.filter(
+  const filteredAttentionStudents = useMemo(() => {
+    const q = attentionSearch.trim().toLowerCase();
+    if (!q) return studentsAtRisk;
+    return studentsAtRisk.filter(
       (s) =>
         s.maSV.toLowerCase().includes(q) ||
         s.hoTen.toLowerCase().includes(q) ||
         s.lop.toLowerCase().includes(q) ||
-        s.reasons.some((r) => r.toLowerCase().includes(q))
+        s.riskType.toLowerCase().includes(q)
     );
-  }, [actionQueueStudents, queueSearch]);
+  }, [studentsAtRisk, attentionSearch]);
 
-  const paginatedQueueStudents = useMemo(() => {
-    const start = (queuePage - 1) * queuePageSize;
-    return filteredQueueStudents.slice(start, start + queuePageSize);
-  }, [filteredQueueStudents, queuePage, queuePageSize]);
+  // Action Center: Alerts (Priority ordered: Critical -> High -> Medium, Max 5 visible)
+  const priorityAlerts = useMemo<PriorityAlertItem[]>(() => {
+    const items: PriorityAlertItem[] = [];
 
-  // Build Alert Center items strictly from real filtered data (WHAT / WHO / WHY / SEVERITY / ACTION)
-  const alertItems: DashboardAlertItem[] = useMemo(() => {
-    const items: DashboardAlertItem[] = [];
-
-    const failingStudents = actionQueueStudents.filter((s) => s.failedCount > 0);
-    if (failingStudents.length > 0) {
+    if (attendanceIntel.criticalCount > 0) {
       items.push({
-        id: 'admin-academic-risk',
-        severity: failingStudents.some((s) => s.failedCount >= 2) ? 'CRITICAL' : 'WARNING',
-        category: 'ACADEMIC',
-        what: `${failingStudents.length} sinh viên có học phần chưa đạt (Hệ 4 < 1.0)`,
-        who: `${scopedClassSet.size} lớp trong phạm vi lọc`,
-        why: `Tổng ${academicMetrics.failed} lượt điểm F cần theo dõi học vụ & thi lại`,
-        actionLabel: 'Xem kết quả theo lớp',
+        id: 'alert-att-critical',
+        priority: 'CRITICAL',
+        title: `${attendanceIntel.criticalCount} sinh viên vắng từ 9 tiết trở lên`,
+        scope: `${attendanceIntel.unexcused} tiết vắng không phép`,
+        actionLabel: 'Điểm danh',
+        targetView: 'attendance',
+      });
+    }
+
+    const academicCritical = studentsAtRisk.filter((s) => s.failedCount >= 2);
+    const academicAny = studentsAtRisk.filter((s) => s.failedCount > 0);
+    if (academicAny.length > 0) {
+      items.push({
+        id: 'alert-academic-risk',
+        priority: academicCritical.length > 0 ? 'CRITICAL' : 'HIGH',
+        title: `${academicAny.length} sinh viên có học phần chưa đạt (< 1.0)`,
+        scope: `${academicIntel.failedGrades} lượt điểm F trong phạm vi lọc`,
+        actionLabel: 'Kết quả lớp',
         targetView: 'CLASS_DRILLDOWN',
-        count: failingStudents.length,
       });
     }
 
-    if (attendanceMetrics.criticalAbsenceStudents.length > 0) {
+    if (conductIntel.counts.yeuKem > 0) {
       items.push({
-        id: 'admin-attendance-critical',
-        severity: 'CRITICAL',
-        category: 'ATTENDANCE',
-        what: `${attendanceMetrics.criticalAbsenceStudents.length} sinh viên vắng từ 9 tiết trở lên`,
-        who: attendanceMetrics.criticalAbsenceStudents
-          .slice(0, 2)
-          .map((s) => `${s.hoTen} (${s.lop})`)
-          .join(', '),
-        why: `Tổng ${attendanceMetrics.unexcusedPeriods} tiết vắng không phép trong kỳ lọc`,
-        actionLabel: 'Kiểm tra điểm danh',
-        targetView: 'attendance',
-        count: attendanceMetrics.criticalAbsenceStudents.length,
-      });
-    } else if (attendanceMetrics.highAbsenceStudents.length > 0) {
-      items.push({
-        id: 'admin-attendance-warning',
-        severity: 'WARNING',
-        category: 'ATTENDANCE',
-        what: `${attendanceMetrics.highAbsenceStudents.length} sinh viên có số tiết vắng cần theo dõi (≥ 6 tiết)`,
-        who: attendanceMetrics.highAbsenceStudents
-          .slice(0, 2)
-          .map((s) => `${s.hoTen} (${s.lop})`)
-          .join(', '),
-        why: `Ghi nhận ${attendanceMetrics.totalMissedPeriods} tiết vắng trong phạm vi lọc`,
-        actionLabel: 'Xem chi tiết chuyên cần',
-        targetView: 'attendance',
-        count: attendanceMetrics.highAbsenceStudents.length,
-      });
-    }
-
-    if (incompleteGradeSubjects.length > 0) {
-      const topMissing = incompleteGradeSubjects[0];
-      items.push({
-        id: 'admin-incomplete-grades',
-        severity: 'WARNING',
-        category: 'ACADEMIC',
-        what: `${incompleteGradeSubjects.length} học phần chưa hoàn tất nhập điểm`,
-        who: `${topMissing.tenMH} (${topMissing.lop}) còn thiếu ${topMissing.missing} SV`,
-        why: 'Cần đôn đốc giảng viên hoàn thiện bảng điểm học phần',
-        actionLabel: 'Kiểm tra bảng điểm',
-        targetView: 'grades',
-        count: incompleteGradeSubjects.length,
+        id: 'alert-conduct-low',
+        priority: 'CRITICAL',
+        title: `${conductIntel.counts.yeuKem} sinh viên rèn luyện Yếu / Kém (< 50đ)`,
+        scope: `Kỳ đánh giá tháng ${targetTrainingMonth}`,
+        actionLabel: 'Rèn luyện',
+        targetView: 'training',
       });
     }
 
     if (pendingRetakes.length > 0) {
       items.push({
-        id: 'admin-pending-retakes',
-        severity: 'WARNING',
-        category: 'RETAKE',
-        what: `${pendingRetakes.length} đơn đăng ký thi lại / học lại đang chờ duyệt`,
-        who: `${new Set(pendingRetakes.map((r) => r.maSV)).size} sinh viên đã gửi yêu cầu`,
-        why: 'Cần phê duyệt kịp thời trước thời hạn tổ chức thi lại',
-        actionLabel: 'Duyệt đơn thi lại',
+        id: 'alert-pending-retakes',
+        priority: 'HIGH',
+        title: `${pendingRetakes.length} đơn thi lại / học lại chờ duyệt`,
+        scope: `${new Set(pendingRetakes.map((r) => r.maSV)).size} sinh viên gửi yêu cầu`,
+        actionLabel: 'Phê duyệt',
         targetView: 'retakes',
-        count: pendingRetakes.length,
       });
     }
 
-    if (trainingMetrics.counts.yeuKem > 0) {
+    if (gradeProgress.incompleteCount > 0) {
+      const top = gradeProgress.rows[0];
       items.push({
-        id: 'admin-low-training',
-        severity: 'CRITICAL',
-        category: 'TRAINING',
-        what: `${trainingMetrics.counts.yeuKem} sinh viên xếp loại rèn luyện Yếu / Kém (< 50 điểm)`,
-        who: `Kỳ đánh giá tháng ${targetTrainingMonth}`,
-        why: 'Điểm rèn luyện thấp hơn ngưỡng đạt chuẩn học kỳ',
-        actionLabel: 'Xem bảng rèn luyện',
-        targetView: 'training',
-        count: trainingMetrics.counts.yeuKem,
+        id: 'alert-grade-entry',
+        priority: 'HIGH',
+        title: `${gradeProgress.incompleteCount} học phần chưa hoàn tất nhập điểm`,
+        scope: top ? `${top.tenMH} (${top.lop}) thiếu ${top.missing} SV` : 'Cần đôn đốc giảng viên',
+        actionLabel: 'Bảng điểm',
+        targetView: 'grades',
       });
     }
 
-    if (examItems.length > 0) {
-      const nextExam = examItems[0];
+    if (attendanceIntel.criticalCount === 0 && attendanceIntel.atRiskCount > 0) {
       items.push({
-        id: 'admin-upcoming-exams',
-        severity: 'INFO',
-        category: 'EXAM',
-        what: `${examItems.length} lịch thi / kiểm tra trong phạm vi lọc`,
-        who: nextExam.tenMH || nextExam.maMH,
-        why: nextExam.tieuDe,
-        actionLabel: 'Xem lịch thi & kiểm tra',
+        id: 'alert-att-high',
+        priority: 'MEDIUM',
+        title: `${attendanceIntel.atRiskCount} sinh viên vắng từ 6 tiết trở lên`,
+        scope: `Tổng ${attendanceIntel.totalMissed} tiết vắng ghi nhận`,
+        actionLabel: 'Chuyên cần',
+        targetView: 'attendance',
+      });
+    }
+
+    if (scopedExamNotices.length > 0) {
+      const next = scopedExamNotices[0];
+      items.push({
+        id: 'alert-exam-schedule',
+        priority: 'MEDIUM',
+        title: `${scopedExamNotices.length} lịch thi & thông báo học vụ mới`,
+        scope: `${next.tenMH || next.maMH}${next.ngayKiemTra ? ` · ${formatShortDateVi(next.ngayKiemTra)}` : ''}`,
+        actionLabel: 'Lịch thi',
         targetView: 'schedule',
-        dateLabel: nextExam.ngayKiemTra ? formatShortDateVi(nextExam.ngayKiemTra) : undefined,
       });
     }
 
-    return items;
+    return items.sort((a, b) => PRIORITY_META[a.priority].order - PRIORITY_META[b.priority].order);
   }, [
-    actionQueueStudents,
-    scopedClassSet.size,
-    academicMetrics.failed,
-    attendanceMetrics,
-    incompleteGradeSubjects,
-    pendingRetakes,
-    trainingMetrics.counts.yeuKem,
+    attendanceIntel,
+    studentsAtRisk,
+    academicIntel.failedGrades,
+    conductIntel.counts.yeuKem,
     targetTrainingMonth,
-    examItems,
+    pendingRetakes,
+    gradeProgress,
+    scopedExamNotices,
   ]);
 
-  const handleAlertAction = (alert: DashboardAlertItem) => {
-    if (alert.studentCode && onOpenFullProfile) {
-      onOpenFullProfile(alert.studentCode);
-      return;
-    }
-    if (alert.targetView === 'CLASS_DRILLDOWN') {
-      onOpenClassDrilldown(alert.className);
-      return;
-    }
-    if (alert.targetView && onSwitchView) {
-      onSwitchView(alert.targetView);
-    }
-  };
+  const criticalAlertsCount = priorityAlerts.filter((a) => a.priority === 'CRITICAL').length;
+  const openCasesCount = studentsAtRisk.length + pendingRetakes.length + gradeProgress.incompleteCount;
 
-  // Tier 1 — Know Now KPIs (5 actionable KPIs)
+  // SECTION 2: Strictly 4 KPI Cards ONLY
   const kpiItems: DashboardKpiItem[] = [
     {
-      id: 'kpi-academic',
-      label: 'Kết quả học tập (Hệ 4)',
-      value: academicMetrics.avg4 !== null ? academicMetrics.avg4.toFixed(2) : 'Chưa có',
+      id: 'admin-kpi-academic',
+      label: 'Học tập (GPA Hệ 4)',
+      value: academicIntel.avg4 !== null ? academicIntel.avg4.toFixed(2) : 'Chưa có',
+      unit: academicIntel.avg4 !== null ? '/ 4.00' : undefined,
       context:
-        academicMetrics.validCount > 0
-          ? `Đạt ${academicMetrics.passRate}% (${academicMetrics.passed}/${academicMetrics.validCount} lượt ≥ 1.0)`
+        academicIntel.achievedRate !== null
+          ? `${academicIntel.achievedRate}% SV đạt chuẩn · ${academicIntel.evaluatedStudents}/${scopedStudents.length} SV`
           : `${scopedStudents.length} SV · ${scopedClassSet.size} lớp`,
       statusLabel:
-        academicMetrics.validCount === 0
+        academicIntel.avg4 === null
           ? 'Chưa có dữ liệu điểm'
-          : academicMetrics.failed > 0
-          ? `${academicMetrics.failed} lượt chưa đạt`
-          : '100% đạt yêu cầu',
+          : academicIntel.passRate !== null && academicIntel.passRate >= 90
+          ? `Tỷ lệ đạt ${academicIntel.passRate}%`
+          : `Tỷ lệ đạt ${academicIntel.passRate ?? 0}%`,
       statusTone:
-        academicMetrics.validCount === 0
+        academicIntel.avg4 === null
           ? 'neutral'
-          : academicMetrics.failed > 0
-          ? 'warning'
-          : 'good',
+          : (academicIntel.passRate ?? 0) >= 85
+          ? 'good'
+          : 'warning',
       actionHint: 'Theo lớp',
       onClick: () => onOpenClassDrilldown(),
     },
     {
-      id: 'kpi-attendance',
-      label: 'Chuyên cần & Vắng học',
-      value: `${attendanceMetrics.totalMissedPeriods} Vắng`,
+      id: 'admin-kpi-attendance',
+      label: 'Chuyên cần',
+      value: attendanceIntel.attendanceRate !== null ? `${attendanceIntel.attendanceRate}%` : 'Chưa có',
+      context:
+        attendanceIntel.totalMissed > 0
+          ? `${attendanceIntel.totalMissed} tiết vắng (${attendanceIntel.unexcused} không phép)`
+          : 'Chưa ghi nhận tiết vắng',
       statusLabel:
-        attendanceMetrics.criticalAbsenceStudents.length > 0
-          ? `${attendanceMetrics.criticalAbsenceStudents.length} SV vắng ≥ 9 tiết`
-          : attendanceMetrics.highAbsenceStudents.length > 0
-          ? `${attendanceMetrics.highAbsenceStudents.length} SV vắng ≥ 6 tiết`
-          : 'Trong ngưỡng ổn định',
+        attendanceIntel.atRiskCount > 0
+          ? `${attendanceIntel.atRiskCount} SV nguy cơ (≥ 6 tiết)`
+          : 'Tỷ lệ đi học ổn định',
       statusTone:
-        attendanceMetrics.criticalAbsenceStudents.length > 0
+        attendanceIntel.criticalCount > 0
           ? 'critical'
-          : attendanceMetrics.highAbsenceStudents.length > 0
+          : attendanceIntel.atRiskCount > 0
           ? 'warning'
           : 'good',
       actionHint: 'Điểm danh',
       onClick: () => onSwitchView?.('attendance'),
     },
     {
-      id: 'kpi-training',
-      label: `Rèn luyện tháng ${targetTrainingMonth}`,
-      value: trainingMetrics.avgScore !== null ? `${trainingMetrics.avgScore}/100` : 'Chưa có',
-      context: trainingMetrics.hasData
-        ? `${trainingMetrics.total} SV đã đánh giá · ${trainingMetrics.goodRate}% XS & Tốt`
+      id: 'admin-kpi-conduct',
+      label: `Rèn luyện (Tháng ${targetTrainingMonth})`,
+      value: conductIntel.avgScore !== null ? conductIntel.avgScore.toFixed(1) : 'Chưa có',
+      unit: conductIntel.avgScore !== null ? '/ 100' : undefined,
+      context: conductIntel.hasData
+        ? `${conductIntel.goodExcellentPct}% Xuất sắc & Tốt (${conductIntel.total} SV)`
         : 'Chưa có phiếu đánh giá tháng này',
-      statusLabel: !trainingMetrics.hasData
+      statusLabel: !conductIntel.hasData
         ? 'Chưa đánh giá'
-        : trainingMetrics.counts.yeuKem > 0
-        ? `${trainingMetrics.counts.yeuKem} SV Yếu / Kém`
+        : conductIntel.counts.yeuKem > 0
+        ? `${conductIntel.counts.yeuKem} SV Yếu / Kém`
         : 'Không có SV Yếu / Kém',
-      statusTone: !trainingMetrics.hasData
+      statusTone: !conductIntel.hasData
         ? 'neutral'
-        : trainingMetrics.counts.yeuKem > 0
+        : conductIntel.counts.yeuKem > 0
         ? 'critical'
         : 'good',
       actionHint: 'Rèn luyện',
       onClick: () => onSwitchView?.('training'),
     },
     {
-      id: 'kpi-exams-retakes',
-      label: 'Thi, Kiểm tra & Thi lại',
-      value: examItems.length,
-      context: `${pendingRetakes.length} đơn thi lại chờ duyệt · ${scopedRetakes.length} tổng đăng ký`,
+      id: 'admin-kpi-actions',
+      label: 'Cần xử lý',
+      value: openCasesCount,
+      unit: 'hồ sơ mở',
+      context: `${studentsAtRisk.length} SV rủi ro · ${pendingRetakes.length} đơn thi lại · ${gradeProgress.incompleteCount} môn thiếu điểm`,
       statusLabel:
-        pendingRetakes.length > 0
-          ? `${pendingRetakes.length} đơn cần phê duyệt`
-          : examItems.length > 0
-          ? 'Đã có lịch kiểm tra'
-          : 'Chưa có lịch thi mới',
-      statusTone: pendingRetakes.length > 0 ? 'warning' : examItems.length > 0 ? 'info' : 'neutral',
-      actionHint: 'Xử lý',
-      onClick: () => onSwitchView?.(pendingRetakes.length > 0 ? 'retakes' : 'schedule'),
-    },
-    {
-      id: 'kpi-exceptions',
-      label: 'Cần xử lý & Cảnh báo',
-      value: actionQueueStudents.length,
-      context: `${incompleteGradeSubjects.length} học phần chưa đủ điểm · ${alertItems.filter((a) => a.severity === 'CRITICAL').length} khẩn cấp`,
-      statusLabel:
-        actionQueueStudents.length > 0
-          ? `${actionQueueStudents.filter((s) => s.severity === 'CRITICAL').length} trường hợp ưu tiên cao`
-          : 'Không có trường hợp cảnh báo',
+        criticalAlertsCount > 0
+          ? `${criticalAlertsCount} cảnh báo khẩn cấp`
+          : openCasesCount > 0
+          ? `${priorityAlerts.length} đầu việc đang mở`
+          : 'Hệ thống vận hành ổn định',
       statusTone:
-        actionQueueStudents.some((s) => s.severity === 'CRITICAL')
-          ? 'critical'
-          : actionQueueStudents.length > 0
-          ? 'warning'
-          : 'good',
-      actionHint: 'Danh sách',
+        criticalAlertsCount > 0 ? 'critical' : openCasesCount > 0 ? 'warning' : 'good',
+      actionHint: 'Xem ngay',
       onClick: () => {
-        document.getElementById('admin-action-queue')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        document
+          .getElementById('admin-attention-students')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       },
     },
   ];
 
-  const activeTimeLabel = getTimePresetLabel(
+  const academicDistributionRows = useMemo(() => {
+    const total = academicIntel.evaluatedStudents;
+    return [
+      { key: 'xs', label: 'Xuất sắc (3.60–4.00)', count: academicIntel.tiers.xuatSac, pct: calcPct(academicIntel.tiers.xuatSac, total), barClass: 'bg-emerald-600' },
+      { key: 'gioi', label: 'Giỏi (3.20–3.59)', count: academicIntel.tiers.gioi, pct: calcPct(academicIntel.tiers.gioi, total), barClass: 'bg-blue-600' },
+      { key: 'kha', label: 'Khá (2.80–3.19)', count: academicIntel.tiers.kha, pct: calcPct(academicIntel.tiers.kha, total), barClass: 'bg-indigo-500' },
+      { key: 'tb', label: 'TB Khá / TB / Yếu (1.00–2.79)', count: academicIntel.tiers.trungBinh, pct: calcPct(academicIntel.tiers.trungBinh, total), barClass: 'bg-amber-500' },
+      { key: 'fail', label: 'Chưa đạt (< 1.00)', count: academicIntel.tiers.chuaDat, pct: calcPct(academicIntel.tiers.chuaDat, total), barClass: 'bg-rose-600' },
+    ];
+  }, [academicIntel]);
+
+  const handleAlertJump = (item: PriorityAlertItem) => {
+    if (item.targetView === 'CLASS_DRILLDOWN') {
+      onOpenClassDrilldown(item.className);
+      return;
+    }
+    if (item.targetView) {
+      onSwitchView?.(item.targetView);
+    }
+  };
+
+  const activeScopeSummary = getTimePresetLabel(
     timePreset,
     customStart,
     customEnd,
@@ -807,103 +941,17 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* GLOBAL FILTER BAR (Time + Scope Hierarchy + Export Current Filter) */}
+      {/* SECTION 1: SINGLE FILTER ROW ONLY (Học kỳ · Khoa · Lớp · Bộ lọc nâng cao · Xuất báo cáo) */}
       <section
-        aria-label="Bộ lọc toàn cục Dashboard quản trị"
-        className="bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800 p-4 space-y-3"
+        aria-label="Bộ lọc điều hành đào tạo"
+        className="bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-3 flex flex-wrap items-center justify-between gap-2.5"
       >
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          {/* Global Time Filter */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div
-              role="tablist"
-              aria-label="Bộ lọc thời gian toàn cục"
-              className="inline-flex flex-wrap items-center gap-0.5 p-0.5 bg-slate-100 dark:bg-slate-800 rounded-md"
-            >
-              {TIME_PRESET_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  role="tab"
-                  aria-selected={timePreset === opt.value}
-                  onClick={() => {
-                    setTimePreset(opt.value);
-                    setQueuePage(1);
-                  }}
-                  className={`px-2.5 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
-                    timePreset === opt.value
-                      ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-400 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-
-            {timePreset === 'CUSTOM' && (
-              <div className="flex items-center gap-1.5 text-xs">
-                <input
-                  type="date"
-                  aria-label="Từ ngày"
-                  value={customStart}
-                  onChange={(e) => setCustomStart(e.target.value)}
-                  className="px-2 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded text-xs font-mono text-slate-900 dark:text-slate-100"
-                />
-                <span className="text-slate-400">–</span>
-                <input
-                  type="date"
-                  aria-label="Đến ngày"
-                  value={customEnd}
-                  onChange={(e) => setCustomEnd(e.target.value)}
-                  className="px-2 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded text-xs font-mono text-slate-900 dark:text-slate-100"
-                />
-              </div>
-            )}
-          </div>
-
-          {/* Meta timestamp & Export according to active filter */}
-          <div className="flex flex-wrap items-center gap-3 text-xs">
-            <span className="text-slate-500 dark:text-slate-400 font-mono tabular-nums whitespace-nowrap">
-              Phạm vi: <strong className="text-slate-800 dark:text-slate-200 font-sans">{activeTimeLabel}</strong>
-              <span className="mx-1.5 text-slate-300 dark:text-slate-700">·</span>
-              Cập nhật {lastUpdatedLabel}
-            </span>
-
-            <button
-              type="button"
-              onClick={() =>
-                onExportWithFilters({
-                  semester: filterSemester,
-                  faculty: filterFaculty,
-                  className: filterClass,
-                  month: String(targetTrainingMonth),
-                  reportType: 'ACADEMIC',
-                })
-              }
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-700 hover:bg-blue-800 text-white rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Download className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Xuất báo cáo theo bộ lọc</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Hierarchical Scope Cascade: Toàn trường -> Cơ sở -> Khoa -> Lớp -> Học phần */}
-        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 dark:text-slate-400 mr-1">
-            <Filter className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Phạm vi:</span>
-          </span>
-
+        <div className="flex flex-wrap items-center gap-2">
           <select
-            aria-label="Lọc theo học kỳ"
+            aria-label="Chọn học kỳ"
             value={filterSemester}
-            onChange={(e) => {
-              setFilterSemester(e.target.value);
-              setQueuePage(1);
-            }}
-            className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 cursor-pointer"
+            onChange={(e) => setFilterSemester(e.target.value)}
+            className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600 cursor-pointer"
           >
             <option value="ALL">Tất cả học kỳ</option>
             {availableSemesters.map((hk) => (
@@ -913,37 +961,15 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
             ))}
           </select>
 
-          {availableCampuses.length > 0 && (
-            <select
-              aria-label="Lọc theo cơ sở"
-              value={filterCampus}
-              onChange={(e) => {
-                setFilterCampus(e.target.value);
-                setFilterFaculty('ALL');
-                setFilterClass('ALL');
-                setQueuePage(1);
-              }}
-              className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 cursor-pointer"
-            >
-              <option value="ALL">Tất cả cơ sở</option>
-              {availableCampuses.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
-          )}
-
           <select
-            aria-label="Lọc theo khoa"
+            aria-label="Chọn khoa"
             value={filterFaculty}
             onChange={(e) => {
               setFilterFaculty(e.target.value);
               setFilterClass('ALL');
               setFilterSubject('ALL');
-              setQueuePage(1);
             }}
-            className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 cursor-pointer"
+            className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600 cursor-pointer"
           >
             <option value="ALL">Toàn trường (Tất cả khoa)</option>
             {availableFaculties.map((f) => (
@@ -954,13 +980,10 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
           </select>
 
           <select
-            aria-label="Lọc theo lớp"
+            aria-label="Chọn lớp"
             value={filterClass}
-            onChange={(e) => {
-              setFilterClass(e.target.value);
-              setQueuePage(1);
-            }}
-            className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 cursor-pointer"
+            onChange={(e) => setFilterClass(e.target.value)}
+            className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600 cursor-pointer"
           >
             <option value="ALL">Tất cả lớp ({availableClasses.length})</option>
             {availableClasses.map((c) => (
@@ -970,528 +993,858 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
             ))}
           </select>
 
-          <select
-            aria-label="Lọc theo học phần"
-            value={filterSubject}
-            onChange={(e) => {
-              setFilterSubject(e.target.value);
-              setQueuePage(1);
-            }}
-            className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 cursor-pointer max-w-[220px]"
+          <button
+            type="button"
+            onClick={() => setIsDrawerOpen(true)}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              advancedFilterCount > 0
+                ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
+                : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
           >
-            <option value="ALL">Tất cả học phần</option>
-            {availableSubjects.map((sub) => (
-              <option key={sub.maMH} value={sub.maMH}>
-                {sub.maMH} · {sub.tenMH}
-              </option>
-            ))}
-          </select>
+            <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>
+              Bộ lọc nâng cao{advancedFilterCount > 0 ? ` (${advancedFilterCount})` : ''}
+            </span>
+          </button>
 
-          <select
-            aria-label="Lọc tháng rèn luyện"
-            value={filterMonth}
-            onChange={(e) => setFilterMonth(e.target.value)}
-            className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 cursor-pointer font-mono"
-          >
-            {availableMonths.map((m) => (
-              <option key={m} value={m}>
-                RL Tháng {m}
-              </option>
-            ))}
-          </select>
-
-          {hasActiveFilters && (
+          {hasAnyFilter && (
             <button
               type="button"
               onClick={handleResetFilters}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer whitespace-nowrap"
             >
               <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Đặt lại</span>
             </button>
           )}
         </div>
+
+        <div className="flex items-center gap-3 text-xs">
+          <span className="hidden xl:inline text-slate-500 dark:text-slate-400 font-mono tabular-nums whitespace-nowrap">
+            {activeScopeSummary} · Cập nhật {lastUpdatedLabel}
+          </span>
+          <button
+            type="button"
+            onClick={() =>
+              onExportWithFilters({
+                semester: filterSemester,
+                faculty: filterFaculty,
+                className: filterClass,
+                month: String(targetTrainingMonth),
+                reportType: 'ACADEMIC',
+              })
+            }
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-700 hover:bg-blue-800 text-white rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Xuất báo cáo</span>
+          </button>
+        </div>
       </section>
 
-      {/* TIER 1: KNOW NOW (5 Actionable KPIs) */}
+      {/* SECTION 2: 4 KPI CARDS ONLY */}
       <DashboardKpiRow items={kpiItems} />
 
-      {/* TIER 2: WHAT IS HAPPENING? (12-col: 8 cols Academic Analytics + 4 cols Alert Center) */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-        <div className="xl:col-span-8 space-y-4">
-          <AcademicGradeStatsCard
-            students={scopedStudents}
-            grades={scopedGrades}
-            attentionCount={actionQueueStudents.length}
-            semesterLabel={
-              filterSemester !== 'ALL'
-                ? availableSemesters.find((hk) => hk.value === filterSemester)?.label || filterSemester
-                : undefined
-            }
-          />
-
-          {/* Tiến độ nhập điểm học phần */}
-          <section
-            aria-label="Tiến độ nhập điểm học phần"
-            className="bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800 p-4"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 mb-3 border-b border-slate-200 dark:border-slate-800">
-              <div>
+      {/* SECTION 3: MAIN COMMAND CENTER (7:5 Layout) */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+        {/* LEFT (7 cols): Academic Intelligence (Charts & Trends ONLY — NO detailed tables) */}
+        <section
+          aria-label="Phân tích đào tạo"
+          className="xl:col-span-7 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800 flex flex-col justify-between overflow-hidden"
+        >
+          <div>
+            <div className="px-4 pt-3.5 border-b border-slate-200 dark:border-slate-800">
+              <div className="flex items-center justify-between gap-2 mb-2.5">
                 <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 tracking-tight">
-                  Tiến độ nhập điểm theo học phần
+                  Phân tích Đào tạo
                 </h2>
+                <span className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                  {scopedStudents.length} SV · {scopedClassSet.size} lớp
+                </span>
               </div>
-              <button
-                type="button"
-                onClick={() => onSwitchView?.('grades')}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap"
-              >
-                <span>Mở bảng điểm</span>
-                <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            </div>
 
-            {gradeEntryProgress.length === 0 ? (
-              <EmptyState message="Chưa có học phần nào trong phạm vi đang lọc để thống kê tiến độ nhập điểm." />
-            ) : (
-              <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {gradeEntryProgress.slice(0, 6).map((row) => (
-                  <div
-                    key={`${row.maMH}-${row.lop}`}
-                    className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+              <div
+                role="tablist"
+                aria-label="Chuyên mục phân tích đào tạo"
+                className="flex items-center gap-4 overflow-x-auto -mb-px"
+              >
+                {(
+                  [
+                    { id: 'ACADEMIC', label: 'Học tập' },
+                    { id: 'GRADE_PROGRESS', label: 'Tiến độ nhập điểm' },
+                    { id: 'ATTENDANCE', label: 'Chuyên cần' },
+                    { id: 'CONDUCT', label: 'Rèn luyện' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={intelTab === tab.id}
+                    onClick={() => setIntelTab(tab.id)}
+                    className={`pb-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+                      intelTab === tab.id
+                        ? 'border-blue-700 text-blue-700 dark:border-blue-400 dark:text-blue-400'
+                        : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                        {row.tenMH}
-                      </div>
-                      <div className="text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
-                        {row.maMH} · {row.lop} · {row.entered}/{row.expected} SV đã có điểm
-                        {row.missing > 0 && (
-                          <span className="text-amber-700 dark:text-amber-400 font-sans font-medium ml-1.5">
-                            (Thiếu {row.missing})
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-3 sm:w-48 shrink-0">
-                      <div className="flex-1 h-2 rounded bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                        <div
-                          className={`h-full rounded ${
-                            row.percent >= 100
-                              ? 'bg-emerald-600'
-                              : row.percent >= 50
-                              ? 'bg-blue-600'
-                              : 'bg-amber-500'
-                          }`}
-                          style={{ width: `${Math.min(100, row.percent)}%` }}
-                        />
-                      </div>
-                      <span className="w-10 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
-                        {row.percent}%
-                      </span>
-                    </div>
-                  </div>
+                    {tab.label}
+                  </button>
                 ))}
               </div>
-            )}
-          </section>
-        </div>
-
-        {/* Dedicated Exception-First Alert Center (4 cols) */}
-        <div className="xl:col-span-4">
-          <DashboardAlertCenter
-            title="Trung tâm cảnh báo"
-            alerts={alertItems}
-            onAlertAction={handleAlertAction}
-          />
-        </div>
-      </div>
-
-      {/* TIER 2B: SECONDARY OPERATIONAL MODULES (Attendance / Exams / Training) */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        {/* Attendance Module */}
-        <section
-          aria-label="Tổng quan chuyên cần"
-          className="bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800 p-4 flex flex-col justify-between"
-        >
-          <div>
-            <div className="flex items-center justify-between gap-2 pb-3 mb-3 border-b border-slate-200 dark:border-slate-800">
-              <div className="flex items-center gap-2 min-w-0">
-                <UserCheck className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0" aria-hidden="true" />
-                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
-                  Chuyên cần
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => onSwitchView?.('attendance')}
-                className="text-xs font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap"
-              >
-                Chi tiết
-              </button>
             </div>
 
-            {attendanceMetrics.recordCount === 0 ? (
-              <EmptyState message={`Chưa có dữ liệu chuyên cần trong phạm vi "${activeTimeLabel}".`} />
-            ) : (
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                  <span>
-                    Tổng vắng: <strong className="text-slate-900 dark:text-slate-100">{attendanceMetrics.totalMissedPeriods}</strong> tiết
-                  </span>
-                  <span>
-                    Không phép: <strong className="text-rose-700 dark:text-rose-400">{attendanceMetrics.unexcusedPeriods}</strong>
-                  </span>
-                  <span>
-                    Có phép: <strong className="text-slate-800 dark:text-slate-200">{attendanceMetrics.excusedPeriods}</strong>
-                  </span>
-                </div>
-
-                <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {attendanceMetrics.studentAbsenceList.slice(0, 4).map((st) => (
-                    <div key={st.maSV} className="py-2 flex items-center justify-between gap-2 text-xs">
-                      <div className="min-w-0">
-                        <button
-                          type="button"
-                          onClick={() => onOpenFullProfile?.(st.maSV)}
-                          className="font-semibold text-slate-900 dark:text-slate-100 hover:text-blue-700 dark:hover:text-blue-400 truncate block text-left cursor-pointer"
-                        >
-                          {st.hoTen}
-                        </button>
-                        <span className="text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                          {st.maSV} · {st.lop}
-                        </span>
-                      </div>
-                      <span
-                        className={`font-mono tabular-nums font-semibold shrink-0 ${
-                          st.periods >= 9
-                            ? 'text-rose-700 dark:text-rose-400'
-                            : st.periods >= 6
-                            ? 'text-amber-700 dark:text-amber-400'
-                            : 'text-slate-700 dark:text-slate-300'
-                        }`}
-                      >
-                        {st.periods} tiết
+            <div className="p-4">
+              {/* TAB 1: HỌC TẬP */}
+              {intelTab === 'ACADEMIC' && (
+                !academicIntel.hasData ? (
+                  <EmptyState message="Chưa có dữ liệu điểm học tập trong phạm vi đang chọn." />
+                ) : (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                      <span>
+                        GPA Hệ 4:{' '}
+                        <strong className="text-slate-900 dark:text-slate-100">
+                          {academicIntel.avg4?.toFixed(2) ?? '—'}
+                        </strong>
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        TB Hệ 10:{' '}
+                        <strong className="text-slate-900 dark:text-slate-100">
+                          {academicIntel.avg10?.toFixed(2) ?? '—'}
+                        </strong>
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        Đạt học phần:{' '}
+                        <strong className="text-emerald-700 dark:text-emerald-400">
+                          {academicIntel.passRate?.toFixed(1) ?? '0.0'}%
+                        </strong>
                       </span>
                     </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        </section>
 
-        {/* Exams & Retakes Module */}
-        <section
-          aria-label="Lịch thi và kiểm tra"
-          className="bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800 p-4 flex flex-col justify-between"
-        >
-          <div>
-            <div className="flex items-center justify-between gap-2 pb-3 mb-3 border-b border-slate-200 dark:border-slate-800">
-              <div className="flex items-center gap-2 min-w-0">
-                <Calendar className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0" aria-hidden="true" />
-                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
-                  Thi & Kiểm tra
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => onSwitchView?.('schedule')}
-                className="text-xs font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap"
-              >
-                Lịch thi
-              </button>
-            </div>
-
-            {examItems.length === 0 && pendingRetakes.length === 0 ? (
-              <EmptyState message={`Chưa có lịch thi hoặc đơn thi lại trong phạm vi "${activeTimeLabel}".`} />
-            ) : (
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                  <span>
-                    Lịch kiểm tra: <strong className="text-slate-900 dark:text-slate-100">{examItems.length}</strong>
-                  </span>
-                  <span>
-                    Thi lại chờ duyệt: <strong className={pendingRetakes.length > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-slate-900 dark:text-slate-100'}>{pendingRetakes.length}</strong>
-                  </span>
-                </div>
-
-                <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {examItems.slice(0, 4).map((ex) => (
-                    <div key={ex.id} className="py-2 text-xs space-y-0.5">
-                      <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                        {ex.tieuDe}
-                      </div>
-                      <div className="text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2">
-                        <span>{ex.tenMH || ex.maMH}</span>
-                        {ex.lop && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="font-mono">{ex.lop}</span>
-                          </>
-                        )}
-                        {ex.ngayKiemTra && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="font-mono tabular-nums text-blue-700 dark:text-blue-400">
-                              {formatShortDateVi(ex.ngayKiemTra)}
-                            </span>
-                          </>
-                        )}
-                      </div>
+                    {/* Stacked Distribution Bar */}
+                    <div
+                      className="w-full h-3 rounded bg-slate-100 dark:bg-slate-800 overflow-hidden flex"
+                      role="img"
+                      aria-label="Biểu đồ tỷ lệ phân bố xếp loại học lực"
+                    >
+                      {academicDistributionRows.map(
+                        (row) =>
+                          row.pct > 0 && (
+                            <div
+                              key={row.key}
+                              className={`${row.barClass} h-full transition-all`}
+                              style={{ width: `${row.pct}%` }}
+                              title={`${row.label}: ${row.count} SV (${row.pct}%)`}
+                            />
+                          )
+                      )}
                     </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        </section>
 
-        {/* Training / Conduct Module */}
-        <section
-          aria-label="Tổng quan điểm rèn luyện"
-          className="bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800 p-4 flex flex-col justify-between"
-        >
-          <div>
-            <div className="flex items-center justify-between gap-2 pb-3 mb-3 border-b border-slate-200 dark:border-slate-800">
-              <div className="flex items-center gap-2 min-w-0">
-                <GraduationCap className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0" aria-hidden="true" />
-                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
-                  Điểm rèn luyện tháng {targetTrainingMonth}
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => onSwitchView?.('training')}
-                className="text-xs font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap"
-              >
-                Chi tiết
-              </button>
-            </div>
-
-            {!trainingMetrics.hasData ? (
-              <EmptyState message={`Chưa có dữ liệu điểm rèn luyện tháng ${targetTrainingMonth}.`} />
-            ) : (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                  <span>
-                    Đã đánh giá: <strong className="text-slate-900 dark:text-slate-100">{trainingMetrics.total}</strong> SV
-                  </span>
-                  <span>
-                    TB: <strong className="text-blue-700 dark:text-blue-400">{trainingMetrics.avgScore}</strong>/100
-                  </span>
-                </div>
-
-                <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                  {[
-                    { label: 'Xuất sắc (≥ 90)', count: trainingMetrics.counts.xuatSac, bar: 'bg-emerald-600' },
-                    { label: 'Tốt (80 – 89)', count: trainingMetrics.counts.tot, bar: 'bg-blue-600' },
-                    { label: 'Khá (65 – 79)', count: trainingMetrics.counts.kha, bar: 'bg-indigo-500' },
-                    { label: 'Trung bình (50 – 64)', count: trainingMetrics.counts.trungBinh, bar: 'bg-amber-500' },
-                    { label: 'Yếu / Kém (< 50)', count: trainingMetrics.counts.yeuKem, bar: 'bg-rose-600' },
-                  ].map((tier) => {
-                    const pct = Math.round((tier.count / trainingMetrics.total) * 1000) / 10;
-                    return (
-                      <div key={tier.label} className="py-1.5 flex items-center gap-3">
-                        <span className="w-32 text-slate-700 dark:text-slate-300 shrink-0">{tier.label}</span>
-                        <div className="flex-1 h-1.5 rounded bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                          <div className={`h-full rounded ${tier.bar}`} style={{ width: `${pct}%` }} />
+                    {/* Clean Horizontal Breakdown Bars */}
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                      {academicDistributionRows.map((row) => (
+                        <div key={row.key} className="py-2 flex items-center gap-3">
+                          <span className="w-48 text-slate-700 dark:text-slate-300 truncate shrink-0">
+                            {row.label}
+                          </span>
+                          <div className="flex-1 h-1.5 rounded bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className={`h-full rounded ${row.barClass}`}
+                              style={{ width: `${Math.min(100, row.pct)}%` }}
+                            />
+                          </div>
+                          <span className="w-24 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 shrink-0">
+                            {row.count} SV ({row.pct}%)
+                          </span>
                         </div>
-                        <span className="w-16 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 shrink-0">
-                          {tier.count} ({pct}%)
+                      ))}
+                    </div>
+                  </div>
+                )
+              )}
+
+              {/* TAB 2: TIẾN ĐỘ NHẬP ĐIỂM */}
+              {intelTab === 'GRADE_PROGRESS' && (
+                gradeProgress.rows.length === 0 ? (
+                  <EmptyState message="Chưa có học phần nào trong phạm vi lọc để theo dõi tiến độ nhập điểm." />
+                ) : (
+                  <div className="space-y-4">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-medium text-slate-700 dark:text-slate-300">
+                          Hoàn tất nhập điểm toàn phạm vi
+                        </span>
+                        <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-slate-100">
+                          {gradeProgress.overallPct}% ({gradeProgress.totalEntered}/{gradeProgress.totalExpected} lượt)
                         </span>
                       </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+                      <div className="w-full h-2.5 rounded bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          className={`h-full rounded ${
+                            gradeProgress.overallPct >= 100 ? 'bg-emerald-600' : 'bg-blue-700'
+                          }`}
+                          style={{ width: `${Math.min(100, gradeProgress.overallPct)}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                      {gradeProgress.rows.slice(0, 5).map((row) => (
+                        <div key={`${row.maMH}-${row.lop}`} className="py-2 flex items-center gap-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                              {row.tenMH}
+                            </div>
+                            <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                              {row.maMH} · {row.lop}
+                              {row.missing > 0 ? ` · Thiếu ${row.missing} SV` : ' · Đủ điểm'}
+                            </div>
+                          </div>
+                          <div className="w-32 sm:w-40 flex items-center gap-2 shrink-0">
+                            <div className="flex-1 h-1.5 rounded bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                              <div
+                                className={`h-full rounded ${
+                                  row.percent >= 100
+                                    ? 'bg-emerald-600'
+                                    : row.percent >= 50
+                                    ? 'bg-blue-600'
+                                    : 'bg-amber-500'
+                                }`}
+                                style={{ width: `${Math.min(100, row.percent)}%` }}
+                              />
+                            </div>
+                            <span className="w-9 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                              {row.percent}%
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )
+              )}
+
+              {/* TAB 3: CHUYÊN CẦN */}
+              {intelTab === 'ATTENDANCE' && (
+                attendanceIntel.recordCount === 0 ? (
+                  <EmptyState message={`Chưa có ghi nhận vắng học trong phạm vi "${activeScopeSummary}".`} />
+                ) : (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                      <span>
+                        Tổng vắng:{' '}
+                        <strong className="text-slate-900 dark:text-slate-100">
+                          {attendanceIntel.totalMissed} tiết
+                        </strong>
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        Không phép:{' '}
+                        <strong className="text-rose-700 dark:text-rose-400">
+                          {attendanceIntel.unexcused} tiết ({calcPct(attendanceIntel.unexcused, attendanceIntel.totalMissed)}%)
+                        </strong>
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        Có phép:{' '}
+                        <strong className="text-slate-900 dark:text-slate-100">
+                          {attendanceIntel.excused} tiết
+                        </strong>
+                      </span>
+                    </div>
+
+                    {/* Excused vs Unexcused ratio bar */}
+                    <div className="w-full h-2.5 rounded bg-slate-100 dark:bg-slate-800 overflow-hidden flex">
+                      <div
+                        className="bg-rose-600 h-full"
+                        style={{ width: `${calcPct(attendanceIntel.unexcused, attendanceIntel.totalMissed)}%` }}
+                        title="Vắng không phép"
+                      />
+                      <div
+                        className="bg-slate-400 dark:bg-slate-500 h-full"
+                        style={{ width: `${calcPct(attendanceIntel.excused, attendanceIntel.totalMissed)}%` }}
+                        title="Vắng có phép"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        Phân bố tiết vắng theo lớp (Top 5)
+                      </p>
+                      <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                        {attendanceIntel.topClassesByAbsence.map((cls) => {
+                          const maxPeriods = attendanceIntel.topClassesByAbsence[0]?.periods || 1;
+                          const widthPct = Math.round((cls.periods / maxPeriods) * 100);
+                          return (
+                            <div key={cls.lop} className="py-2 flex items-center gap-3">
+                              <span className="w-28 font-mono font-semibold text-slate-900 dark:text-slate-100 truncate shrink-0">
+                                {cls.lop}
+                              </span>
+                              <div className="flex-1 h-1.5 rounded bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                                <div
+                                  className={`h-full rounded ${cls.atRisk > 0 ? 'bg-amber-500' : 'bg-blue-600'}`}
+                                  style={{ width: `${widthPct}%` }}
+                                />
+                              </div>
+                              <span className="w-32 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 shrink-0">
+                                {cls.periods} tiết{cls.atRisk > 0 ? ` · ${cls.atRisk} SV` : ''}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )
+              )}
+
+              {/* TAB 4: RÈN LUYỆN */}
+              {intelTab === 'CONDUCT' && (
+                !conductIntel.hasData ? (
+                  <EmptyState message={`Chưa có dữ liệu điểm rèn luyện tháng ${targetTrainingMonth}.`} />
+                ) : (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                      <span>
+                        Tháng {targetTrainingMonth}:{' '}
+                        <strong className="text-slate-900 dark:text-slate-100">
+                          {conductIntel.avgScore}/100
+                        </strong>{' '}
+                        ({conductIntel.total} SV)
+                      </span>
+                      {conductIntel.monthlyTrend.length > 1 && (
+                        <span>Xu hướng {conductIntel.monthlyTrend.length} tháng gần nhất</span>
+                      )}
+                    </div>
+
+                    {/* Multi-month Trend Bars */}
+                    {conductIntel.monthlyTrend.length > 1 && (
+                      <div className="grid grid-cols-6 gap-2 items-end h-20 pt-2 border-b border-slate-100 dark:border-slate-800 pb-2">
+                        {conductIntel.monthlyTrend.map((m) => (
+                          <div key={m.label} className="flex flex-col items-center gap-1 h-full justify-end">
+                            <span className="text-[10px] font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-300">
+                              {m.avg}
+                            </span>
+                            <div className="w-full max-w-[28px] bg-slate-100 dark:bg-slate-800 rounded-t h-10 flex items-end overflow-hidden">
+                              <div
+                                className="w-full bg-blue-700 dark:bg-blue-500 rounded-t"
+                                style={{ height: `${Math.min(100, Math.max(8, m.avg))}%` }}
+                              />
+                            </div>
+                            <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                              {m.label}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Conduct Tier Distribution */}
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                      {[
+                        { label: 'Xuất sắc (≥ 90)', count: conductIntel.counts.xuatSac, bar: 'bg-emerald-600' },
+                        { label: 'Tốt (80–89)', count: conductIntel.counts.tot, bar: 'bg-blue-600' },
+                        { label: 'Khá (65–79)', count: conductIntel.counts.kha, bar: 'bg-indigo-500' },
+                        { label: 'Trung bình (50–64)', count: conductIntel.counts.trungBinh, bar: 'bg-amber-500' },
+                        { label: 'Yếu / Kém (< 50)', count: conductIntel.counts.yeuKem, bar: 'bg-rose-600' },
+                      ].map((tier) => {
+                        const pct = calcPct(tier.count, conductIntel.total);
+                        return (
+                          <div key={tier.label} className="py-1.5 flex items-center gap-3">
+                            <span className="w-36 text-slate-700 dark:text-slate-300 shrink-0">
+                              {tier.label}
+                            </span>
+                            <div className="flex-1 h-1.5 rounded bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                              <div className={`h-full rounded ${tier.bar}`} style={{ width: `${pct}%` }} />
+                            </div>
+                            <span className="w-20 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 shrink-0">
+                              {tier.count} ({pct}%)
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )
+              )}
+            </div>
           </div>
-        </section>
-      </div>
 
-      {/* TIER 3: WHAT SHOULD I DO? (8 cols Actionable Exception List + 4 cols Notifications) */}
-      <div id="admin-action-queue" className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start scroll-mt-4">
-        {/* Action Queue Table */}
-        <section
-          aria-label="Danh sách sinh viên cần chú ý và xử lý"
-          className="xl:col-span-8 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden"
-        >
-          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2 min-w-0">
-              <ShieldAlert className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />
-              <div className="min-w-0">
-                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
-                  Cần xử lý — Đối tượng có vấn đề ({filteredQueueStudents.length})
-                </h2>
-              </div>
-            </div>
-
-            <input
-              type="search"
-              aria-label="Tìm sinh viên cần xử lý"
-              value={queueSearch}
-              onChange={(e) => {
-                setQueueSearch(e.target.value);
-                setQueuePage(1);
-              }}
-              placeholder="Tìm mã SV, họ tên, lớp..."
-              className="px-3 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 w-full sm:w-56 focus:outline-none focus:border-blue-600"
-            />
-          </div>
-
-          {filteredQueueStudents.length === 0 ? (
-            <div className="p-6">
-              <EmptyState message="Không có sinh viên nào thuộc diện cảnh báo trong phạm vi đang lọc." />
-            </div>
-          ) : (
-            <>
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left">
-                  <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800 font-semibold">
-                    <tr>
-                      <th className="py-2.5 px-3">Sinh viên</th>
-                      <th className="py-2.5 px-3">Lớp · Khoa</th>
-                      <th className="py-2.5 px-3">Mức độ</th>
-                      <th className="py-2.5 px-3">Nguyên nhân cảnh báo</th>
-                      <th className="py-2.5 px-3 text-right">Hành động</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                    {paginatedQueueStudents.map((st) => (
-                      <tr
-                        key={st.maSV}
-                        className="hover:bg-blue-50/40 dark:hover:bg-blue-950/20 transition-colors"
-                      >
-                        <td className="py-2.5 px-3">
-                          <div className="font-semibold text-slate-900 dark:text-slate-100">
-                            {st.hoTen}
-                          </div>
-                          <div className="text-[11px] font-mono tabular-nums text-blue-700 dark:text-blue-400">
-                            {st.maSV}
-                          </div>
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <div className="font-mono font-medium text-slate-800 dark:text-slate-200">
-                            {st.lop}
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[160px]">
-                            {st.khoa}
-                          </div>
-                        </td>
-                        <td className="py-2.5 px-3 whitespace-nowrap">
-                          <span
-                            className={`font-semibold ${
-                              st.severity === 'CRITICAL'
-                                ? 'text-rose-700 dark:text-rose-400'
-                                : 'text-amber-700 dark:text-amber-400'
-                            }`}
-                          >
-                            {st.severity === 'CRITICAL' ? 'Khẩn cấp' : 'Cần chú ý'}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300">
-                          {st.reasons.join(' · ')}
-                        </td>
-                        <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-2">
-                            {onOpenFullProfile && (
-                              <button
-                                type="button"
-                                onClick={() => onOpenFullProfile(st.maSV)}
-                                className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
-                              >
-                                <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                                <span>Hồ sơ</span>
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => onOpenClassDrilldown(st.lop)}
-                              className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                            >
-                              <Building className="w-3.5 h-3.5" aria-hidden="true" />
-                              <span>Lớp</span>
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <PaginationBar
-                currentPage={queuePage}
-                pageSize={queuePageSize}
-                totalItems={filteredQueueStudents.length}
-                onPageChange={setQueuePage}
-                onPageSizeChange={(size) => {
-                  setQueuePageSize(size);
-                  setQueuePage(1);
-                }}
-              />
-            </>
-          )}
-        </section>
-
-        {/* Notifications Panel */}
-        <section
-          aria-label="Thông báo mới nhất"
-          className="xl:col-span-4 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden"
-        >
-          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <Bell className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0" aria-hidden="true" />
-              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
-                Thông báo học vụ ({announcementItems.length})
-              </h2>
-            </div>
+          {/* Progressive Disclosure Footer */}
+          <div className="px-4 py-2.5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 flex items-center justify-between text-xs">
+            <span className="text-slate-500 dark:text-slate-400">
+              {intelTab === 'ACADEMIC'
+                ? 'Xem bảng phân phổ chi tiết từng mốc điểm theo lớp'
+                : intelTab === 'GRADE_PROGRESS'
+                ? 'Kiểm tra và đôn đốc nhập điểm chi tiết'
+                : intelTab === 'ATTENDANCE'
+                ? 'Theo dõi chi tiết lịch sử điểm danh từng buổi'
+                : 'Xem tổng hợp theo tháng, quý, học kỳ & năm học'}
+            </span>
             <button
               type="button"
-              onClick={() => onSwitchView?.('schedule')}
-              className="text-xs font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap"
+              onClick={() => {
+                if (intelTab === 'ACADEMIC') onOpenClassDrilldown();
+                else if (intelTab === 'GRADE_PROGRESS') onSwitchView?.('grades');
+                else if (intelTab === 'ATTENDANCE') onSwitchView?.('attendance');
+                else onSwitchView?.('training');
+              }}
+              className="inline-flex items-center gap-1 font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap"
             >
-              Tất cả
+              <span>Xem chi tiết</span>
+              <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           </div>
+        </section>
 
-          {announcementItems.length === 0 ? (
-            <div className="p-6">
-              <EmptyState message="Chưa có thông báo học vụ nào trong khoảng thời gian đang chọn." />
+        {/* RIGHT (5 cols): Action Center (2 Tabs: Cảnh báo | Lịch thi & Thông báo, Max 5 records) */}
+        <section
+          aria-label="Trung tâm hành động"
+          className="xl:col-span-5 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800 flex flex-col justify-between overflow-hidden"
+        >
+          <div>
+            <div className="px-4 pt-3.5 border-b border-slate-200 dark:border-slate-800">
+              <div className="flex items-center justify-between gap-2 mb-2.5">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 tracking-tight">
+                  Trung tâm Hành động
+                </h2>
+                <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                  {actionTab === 'ALERTS'
+                    ? `${priorityAlerts.length} cảnh báo`
+                    : `${scopedExamNotices.length} lịch & tin`}
+                </span>
+              </div>
+
+              <div
+                role="tablist"
+                aria-label="Phân loại trung tâm hành động"
+                className="flex items-center gap-4 -mb-px"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={actionTab === 'ALERTS'}
+                  onClick={() => setActionTab('ALERTS')}
+                  className={`pb-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+                    actionTab === 'ALERTS'
+                      ? 'border-blue-700 text-blue-700 dark:border-blue-400 dark:text-blue-400'
+                      : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  Cảnh báo ({priorityAlerts.length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={actionTab === 'EXAMS_NOTICES'}
+                  onClick={() => setActionTab('EXAMS_NOTICES')}
+                  className={`pb-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+                    actionTab === 'EXAMS_NOTICES'
+                      ? 'border-blue-700 text-blue-700 dark:border-blue-400 dark:text-blue-400'
+                      : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  Lịch thi & Thông báo ({scopedExamNotices.length})
+                </button>
+              </div>
             </div>
-          ) : (
-            <ul className="divide-y divide-slate-200 dark:divide-slate-800">
-              {announcementItems.slice(0, 6).map((item) => (
-                <li key={item.id} className="p-3.5 text-xs space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                      {item.tieuDe}
-                    </span>
-                    <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+
+            {actionTab === 'ALERTS' ? (
+              priorityAlerts.length === 0 ? (
+                <div className="p-6">
+                  <EmptyState message="Không có cảnh báo bất thường trong phạm vi đang lọc." />
+                </div>
+              ) : (
+                <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {priorityAlerts.slice(0, 5).map((alert) => {
+                    const meta = PRIORITY_META[alert.priority];
+                    const Icon = meta.Icon;
+                    return (
+                      <li key={alert.id} className="px-4 py-3 flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <Icon className={`w-4 h-4 mt-0.5 shrink-0 ${meta.textClass}`} aria-hidden="true" />
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 leading-snug">
+                              {alert.title}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                              <span className={`font-semibold ${meta.textClass}`}>{meta.label}</span>
+                              <span className="mx-1.5 text-slate-300 dark:text-slate-700">·</span>
+                              <span>{alert.scope}</span>
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleAlertJump(alert)}
+                          className="text-xs font-semibold text-blue-700 dark:text-blue-400 hover:underline shrink-0 cursor-pointer whitespace-nowrap"
+                        >
+                          {alert.actionLabel}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )
+            ) : scopedExamNotices.length === 0 ? (
+              <div className="p-6">
+                <EmptyState message="Chưa có lịch thi hoặc thông báo học vụ mới trong phạm vi lọc." />
+              </div>
+            ) : (
+              <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+                {scopedExamNotices.slice(0, 5).map((item) => (
+                  <li key={item.id} className="px-4 py-3 flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <Calendar className="w-4 h-4 mt-0.5 text-blue-700 dark:text-blue-400 shrink-0" aria-hidden="true" />
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {item.tieuDe}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                          {item.tenMH || item.maMH}
+                          {item.lop ? ` · Lớp ${item.lop}` : ''}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="text-[11px] font-mono tabular-nums text-blue-700 dark:text-blue-400 shrink-0 whitespace-nowrap">
                       {formatShortDateVi(item.ngayKiemTra || item.createdAt)}
                     </span>
-                  </div>
-                  <p className="text-slate-600 dark:text-slate-400 line-clamp-2 leading-relaxed">
-                    {item.noiDung || `${item.tenMH || item.maMH}${item.lop ? ` · Lớp ${item.lop}` : ''}`}
-                  </p>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2">
-                    <span className="inline-flex items-center gap-1">
-                      <BookOpen className="w-3 h-3" aria-hidden="true" />
-                      {item.tenMH || item.maMH}
-                    </span>
-                    {item.giangVienTao && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span>{item.giangVienTao}</span>
-                      </>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div className="px-4 py-2.5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 flex items-center justify-between text-xs">
+            <span className="text-slate-500 dark:text-slate-400">
+              Hiển thị tối đa 5 mục ưu tiên cao nhất
+            </span>
+            <button
+              type="button"
+              onClick={() => onSwitchView?.(actionTab === 'ALERTS' ? 'retakes' : 'schedule')}
+              className="inline-flex items-center gap-1 font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap"
+            >
+              <span>{actionTab === 'ALERTS' ? 'Mở duyệt thi lại' : 'Mở lịch đào tạo'}</span>
+              <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
         </section>
       </div>
+
+      {/* SECTION 4: STUDENTS REQUIRING ATTENTION (Compact Table, Strictly Max 5 Rows) */}
+      <section
+        id="admin-attention-students"
+        aria-label="Sinh viên cần chú ý"
+        className="bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden scroll-mt-4"
+      >
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+              Sinh viên cần chú ý
+            </h2>
+            <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+              ({filteredAttentionStudents.length})
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <input
+              type="search"
+              aria-label="Tìm nhanh sinh viên cần chú ý"
+              value={attentionSearch}
+              onChange={(e) => setAttentionSearch(e.target.value)}
+              placeholder="Tìm mã SV, họ tên, lớp..."
+              className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 w-full sm:w-52 focus:outline-none focus:border-blue-600"
+            />
+            <button
+              type="button"
+              onClick={() => onOpenClassDrilldown()}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <span>Xem tất cả</span>
+              <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        {filteredAttentionStudents.length === 0 ? (
+          <div className="p-6">
+            <EmptyState message="Không có sinh viên thuộc diện cảnh báo trong phạm vi đang lọc." />
+          </div>
+        ) : (
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800 font-semibold">
+                  <tr>
+                    <th className="py-2.5 px-4">Sinh viên</th>
+                    <th className="py-2.5 px-4">Loại rủi ro</th>
+                    <th className="py-2.5 px-4 text-right">GPA (Hệ 4)</th>
+                    <th className="py-2.5 px-4 text-right">Chuyên cần</th>
+                    <th className="py-2.5 px-4 text-right">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {filteredAttentionStudents.slice(0, 5).map((st) => (
+                    <tr
+                      key={st.maSV}
+                      className="hover:bg-blue-50/40 dark:hover:bg-blue-950/20 transition-colors"
+                    >
+                      <td className="py-2.5 px-4">
+                        <div className="font-semibold text-slate-900 dark:text-slate-100">
+                          {st.hoTen}
+                        </div>
+                        <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                          {st.maSV} · {st.lop}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-4">
+                        <span
+                          className={`font-semibold ${
+                            st.priority === 'CRITICAL'
+                              ? 'text-rose-700 dark:text-rose-400'
+                              : 'text-amber-700 dark:text-amber-400'
+                          }`}
+                        >
+                          {st.priority === 'CRITICAL' ? 'Khẩn cấp' : 'Cần chú ý'}
+                        </span>
+                        <span className="mx-1.5 text-slate-300 dark:text-slate-700">·</span>
+                        <span className="text-slate-700 dark:text-slate-300">{st.riskType}</span>
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold">
+                        <span
+                          className={
+                            st.gpa4 !== null && st.gpa4 < 2.0
+                              ? 'text-rose-700 dark:text-rose-400'
+                              : 'text-slate-900 dark:text-slate-100'
+                          }
+                        >
+                          {st.gpa4 !== null ? st.gpa4.toFixed(2) : '—'}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                        <span
+                          className={
+                            st.missedPeriods >= 9
+                              ? 'font-bold text-rose-700 dark:text-rose-400'
+                              : st.missedPeriods >= 6
+                              ? 'font-semibold text-amber-700 dark:text-amber-400'
+                              : 'text-slate-600 dark:text-slate-400'
+                          }
+                        >
+                          {st.missedPeriods > 0 ? `Vắng ${st.missedPeriods} tiết` : 'Ổn định'}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-3">
+                          {onOpenFullProfile && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenFullProfile(st.maSV)}
+                              className="inline-flex items-center gap-1 font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Hồ sơ</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onOpenClassDrilldown(st.lop)}
+                            className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                          >
+                            <Building className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Lớp</span>
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {filteredAttentionStudents.length > 5 && (
+              <div className="px-4 py-2.5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                <span className="font-mono tabular-nums">
+                  Hiển thị 5 / {filteredAttentionStudents.length} sinh viên ưu tiên cao nhất
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onOpenClassDrilldown()}
+                  className="font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                >
+                  Mở danh sách theo lớp →
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </section>
+
+      {/* ADVANCED FILTER DRAWER */}
+      {isDrawerOpen && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-slate-950/40"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Bộ lọc nâng cao tổng quan đào tạo"
+        >
+          <div
+            className="flex-1"
+            onClick={() => setIsDrawerOpen(false)}
+            aria-hidden="true"
+          />
+          <aside className="w-full max-w-sm bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 h-full flex flex-col shadow-xl">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <SlidersHorizontal className="w-4 h-4 text-blue-700 dark:text-blue-400" aria-hidden="true" />
+                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Bộ lọc nâng cao
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsDrawerOpen(false)}
+                aria-label="Đóng bộ lọc nâng cao"
+                className="p-1 rounded text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+              {/* Time Range */}
+              <div className="space-y-2">
+                <label className="block font-semibold text-slate-700 dark:text-slate-200">
+                  Khoảng thời gian theo dõi
+                </label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {TIME_PRESET_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setTimePreset(opt.value)}
+                      className={`px-2.5 py-2 rounded-md border text-xs font-medium text-left transition-colors cursor-pointer ${
+                        timePreset === opt.value
+                          ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-semibold'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                {timePreset === 'CUSTOM' && (
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <div>
+                      <label className="block text-[11px] text-slate-500 mb-1">Từ ngày</label>
+                      <input
+                        type="date"
+                        value={customStart}
+                        onChange={(e) => setCustomStart(e.target.value)}
+                        className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md text-xs font-mono text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-500 mb-1">Đến ngày</label>
+                      <input
+                        type="date"
+                        value={customEnd}
+                        onChange={(e) => setCustomEnd(e.target.value)}
+                        className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md text-xs font-mono text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Campus */}
+              {availableCampuses.length > 0 && (
+                <div className="space-y-1.5">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-200">
+                    Cơ sở đào tạo
+                  </label>
+                  <select
+                    value={filterCampus}
+                    onChange={(e) => {
+                      setFilterCampus(e.target.value);
+                      setFilterFaculty('ALL');
+                      setFilterClass('ALL');
+                    }}
+                    className="w-full px-2.5 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md text-xs text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="ALL">Tất cả cơ sở</option>
+                    {availableCampuses.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* Subject */}
+              <div className="space-y-1.5">
+                <label className="block font-semibold text-slate-700 dark:text-slate-200">
+                  Học phần cụ thể
+                </label>
+                <select
+                  value={filterSubject}
+                  onChange={(e) => setFilterSubject(e.target.value)}
+                  className="w-full px-2.5 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md text-xs text-slate-900 dark:text-slate-100"
+                >
+                  <option value="ALL">Tất cả học phần</option>
+                  {availableSubjects.map((sub) => (
+                    <option key={sub.maMH} value={sub.maMH}>
+                      {sub.maMH} · {sub.tenMH}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Conduct Month */}
+              <div className="space-y-1.5">
+                <label className="block font-semibold text-slate-700 dark:text-slate-200">
+                  Tháng đánh giá rèn luyện
+                </label>
+                <select
+                  value={filterMonth}
+                  onChange={(e) => setFilterMonth(e.target.value)}
+                  className="w-full px-2.5 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md text-xs font-mono text-slate-900 dark:text-slate-100"
+                >
+                  {availableMonths.map((m) => (
+                    <option key={m} value={m}>
+                      Tháng {m}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                className="px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+              >
+                Đặt lại mặc định
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsDrawerOpen(false)}
+                className="px-4 py-1.5 bg-blue-700 hover:bg-blue-800 text-white rounded-md text-xs font-semibold cursor-pointer"
+              >
+                Áp dụng
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
     </div>
   );
 };

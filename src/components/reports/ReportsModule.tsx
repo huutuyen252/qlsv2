@@ -975,10 +975,6 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
         value: reportScopeSemester,
         options: [{ value: 'ALL', label: 'Tất cả học kỳ' }, ...availableSemesters],
         onChange: setReportScopeSemester,
-        quickOptions: [
-          { value: 'ALL', label: 'Tất cả' },
-          ...availableSemesters.slice(0, 2).map((hk) => ({ value: hk.value, label: hk.value })),
-        ],
       },
       {
         id: 'report-faculty',
@@ -1002,10 +998,6 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
           ...reportUniqueClasses.map((c) => ({ value: c, label: c })),
         ],
         onChange: setReportScopeClass,
-        quickOptions: [
-          { value: 'ALL', label: 'Tất cả' },
-          ...reportUniqueClasses.slice(0, 3).map((c) => ({ value: c, label: c })),
-        ],
       },
       {
         id: 'report-month',
@@ -1128,7 +1120,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
           }
           icon={BarChart3}
           actions={
-            !isStudent ? (
+            !isStudent && (!isLecturer || adminTab !== 'DASHBOARD') ? (
               <div
                 role="tablist"
                 aria-label="Chế độ xem tổng quan và báo cáo"

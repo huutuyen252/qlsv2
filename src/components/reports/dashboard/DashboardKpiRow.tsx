@@ -14,6 +14,7 @@ export interface DashboardKpiItem {
   id: string;
   label: string;
   value: string | number;
+  unit?: string;
   context?: string;
   statusLabel?: string;
   statusTone?: KpiStatusTone;
@@ -56,22 +57,21 @@ function getStatusMeta(tone: KpiStatusTone = 'neutral') {
 }
 
 export const DashboardKpiRow: React.FC<DashboardKpiRowProps> = ({ items }) => {
-  const gridColsClass =
-    items.length <= 4
-      ? 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-4'
-      : items.length === 5
-      ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5'
-      : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6';
+  const cappedItems = items.slice(0, 4);
 
   return (
-    <section aria-label="Chỉ số tổng quan trọng yếu" className={`grid ${gridColsClass} gap-3`}>
-      {items.map((item) => {
+    <section
+      aria-label="Chỉ số tổng quan trọng yếu"
+      className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5"
+    >
+      {cappedItems.map((item) => {
         const { textClass, Icon } = getStatusMeta(item.statusTone);
         const interactive = Boolean(item.onClick);
+
         const content = (
           <>
-            <div className="flex items-start justify-between gap-2">
-              <span className="text-xs font-medium text-slate-600 dark:text-slate-400 leading-snug">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-400 truncate">
                 {item.label}
               </span>
               {interactive && (
@@ -82,26 +82,36 @@ export const DashboardKpiRow: React.FC<DashboardKpiRowProps> = ({ items }) => {
               )}
             </div>
 
-            <div className="mt-2 flex items-baseline gap-2">
+            <div className="mt-2.5 flex items-baseline gap-1.5">
               <span className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50 font-mono tabular-nums">
                 {item.value}
               </span>
+              {item.unit && (
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400 font-mono">
+                  {item.unit}
+                </span>
+              )}
             </div>
 
             {item.context && (
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed truncate" title={item.context}>
+              <p
+                className="mt-1 text-xs text-slate-500 dark:text-slate-400 truncate"
+                title={item.context}
+              >
                 {item.context}
               </p>
             )}
 
             {item.statusLabel && (
-              <div className={`mt-2.5 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs font-medium ${textClass}`}>
+              <div
+                className={`mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs font-medium ${textClass}`}
+              >
                 <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
                   <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span className="truncate">{item.statusLabel}</span>
                 </span>
                 {item.actionHint && interactive && (
-                  <span className="text-[11px] text-blue-700 dark:text-blue-400 font-medium shrink-0 whitespace-nowrap">
+                  <span className="text-[11px] font-semibold text-blue-700 dark:text-blue-400 shrink-0 whitespace-nowrap">
                     {item.actionHint}
                   </span>
                 )}

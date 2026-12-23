@@ -17,13 +17,14 @@ import {
   Layers,
   Table as TableIcon,
   FileSpreadsheet,
+  Search,
+  RotateCcw,
 } from 'lucide-react';
 import { exportSheetsToXlsx, readSpreadsheetToJson } from '../../utils/spreadsheetUtils';
 import { exportSchoolExcelReport, formatViDateShort } from '../../utils/excelReportBuilder';
 import {
   PageHeader,
   MetricStrip,
-  DataToolbar,
   StatusBadge,
   PaginationBar,
   ConfirmDialog,
@@ -651,132 +652,173 @@ export const SubjectListModule: React.FC<SubjectListModuleProps> = ({
 
       <MetricStrip metrics={metricItems} />
 
-      <div className="bg-white dark:bg-slate-900 p-3 rounded-md border border-slate-200 dark:border-slate-800">
-        <DataToolbar
-          searchValue={searchTerm}
-          onSearchChange={setSearchTerm}
-          searchPlaceholder="Tìm theo mã môn, tên môn học, khoa..."
-          hasActiveFilters={hasActiveFilters}
-          onClearFilters={handleClearFilters}
-          filters={
-            <>
-              {userRole !== 'STUDENT' && (
-                <select
-                  id="select-class-filter"
-                  aria-label="Lọc theo lớp"
-                  value={selectedClass}
-                  onChange={(e) => setSelectedClass(e.target.value)}
-                  className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 rounded text-xs font-medium text-slate-800 dark:text-slate-100 cursor-pointer"
-                >
-                  <option value="ALL">Tất cả lớp</option>
-                  {classList.map((c) => (
-                    <option key={c} value={c}>
-                      Lớp {c}
-                    </option>
-                  ))}
-                </select>
-              )}
-
-              <select
-                id="select-semester-filter"
-                aria-label="Lọc theo học kỳ"
-                value={selectedSemester}
-                onChange={(e) => setSelectedSemester(e.target.value)}
-                className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 rounded text-xs font-medium text-slate-800 dark:text-slate-100 cursor-pointer"
+      <div className="bg-white dark:bg-slate-900 p-3.5 rounded-md border border-slate-200 dark:border-slate-800 space-y-2.5">
+        {/* Row 1: Search Bar + View Switcher */}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+          <div className="relative flex-1 min-w-0">
+            <Search
+              className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Tìm theo mã môn, tên môn học, khoa..."
+              aria-label="Tìm kiếm môn học theo mã môn, tên môn học hoặc khoa"
+              className="w-full h-9 pl-8.5 pr-8 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600 transition-colors"
+            />
+            {searchTerm && (
+              <button
+                type="button"
+                onClick={() => setSearchTerm('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                aria-label="Xóa tìm kiếm"
               >
-                <option value="ALL">Tất cả học kỳ</option>
-                {semesters.map((sem) => (
-                  <option key={sem} value={sem}>
-                    {sem}
-                  </option>
-                ))}
-              </select>
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
 
-              <select
-                id="select-year-filter"
-                aria-label="Lọc theo năm học"
-                value={selectedAcademicYear}
-                onChange={(e) => setSelectedAcademicYear(e.target.value)}
-                className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 rounded text-xs font-medium text-slate-800 dark:text-slate-100 cursor-pointer"
-              >
-                <option value="ALL">Tất cả năm học</option>
-                {academicYears.map((yr) => (
-                  <option key={yr} value={yr}>
-                    {yr}
-                  </option>
-                ))}
-              </select>
-
-              <select
-                id="select-loaimon-filter"
-                aria-label="Lọc theo loại môn"
-                value={selectedLoaiMon}
-                onChange={(e) => setSelectedLoaiMon(e.target.value)}
-                className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 rounded text-xs font-medium text-slate-800 dark:text-slate-100 cursor-pointer"
-              >
-                <option value="ALL">Tất cả loại môn</option>
-                {loaiMonList.map((lm) => (
-                  <option key={lm} value={lm}>
-                    {lm}
-                  </option>
-                ))}
-              </select>
-
-              {facultyList.length > 0 && (
-                <select
-                  id="select-faculty-filter"
-                  aria-label="Lọc theo khoa phụ trách"
-                  value={selectedFaculty}
-                  onChange={(e) => setSelectedFaculty(e.target.value)}
-                  className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 rounded text-xs font-medium text-slate-800 dark:text-slate-100 cursor-pointer max-w-[160px] truncate"
-                >
-                  <option value="ALL">Tất cả khoa</option>
-                  {facultyList.map((f) => (
-                    <option key={f} value={f}>
-                      {f}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </>
-          }
-          actions={
-            <div
-              role="tablist"
-              aria-label="Chế độ hiển thị môn học"
-              className="inline-flex items-center p-0.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-xs font-medium"
+          <div
+            role="tablist"
+            aria-label="Chế độ hiển thị môn học"
+            className="inline-flex items-center h-9 p-0.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-xs font-medium shrink-0 self-start sm:self-auto"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'DATAGRID'}
+              onClick={() => setViewMode('DATAGRID')}
+              className={`flex items-center gap-1.5 h-full px-3 rounded transition-colors cursor-pointer whitespace-nowrap ${
+                viewMode === 'DATAGRID'
+                  ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-400 font-semibold border border-slate-200 dark:border-slate-700'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
             >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={viewMode === 'DATAGRID'}
-                onClick={() => setViewMode('DATAGRID')}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded transition-colors cursor-pointer whitespace-nowrap ${
-                  viewMode === 'DATAGRID'
-                    ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-400 font-semibold border border-slate-200 dark:border-slate-700'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                }`}
+              <TableIcon className="w-3.5 h-3.5" />
+              <span>Bảng dữ liệu</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'ROADMAP'}
+              onClick={() => setViewMode('ROADMAP')}
+              className={`flex items-center gap-1.5 h-full px-3 rounded transition-colors cursor-pointer whitespace-nowrap ${
+                viewMode === 'ROADMAP'
+                  ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-400 font-semibold border border-slate-200 dark:border-slate-700'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>Theo học kỳ</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Row 2: Evenly Aligned Filter Grid + Reset Action */}
+        <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800">
+          <div
+            className={`grid grid-cols-2 sm:grid-cols-3 gap-2 flex-1 min-w-0 ${
+              userRole !== 'STUDENT' && facultyList.length > 0
+                ? 'lg:grid-cols-5'
+                : userRole !== 'STUDENT' || facultyList.length > 0
+                ? 'lg:grid-cols-4'
+                : 'lg:grid-cols-3'
+            }`}
+          >
+            {userRole !== 'STUDENT' && (
+              <select
+                id="select-class-filter"
+                aria-label="Lọc theo lớp"
+                value={selectedClass}
+                onChange={(e) => setSelectedClass(e.target.value)}
+                className="w-full h-8 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 px-2.5 rounded text-xs font-medium text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600 cursor-pointer truncate"
               >
-                <TableIcon className="w-3.5 h-3.5" />
-                <span>Bảng dữ liệu</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={viewMode === 'ROADMAP'}
-                onClick={() => setViewMode('ROADMAP')}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded transition-colors cursor-pointer whitespace-nowrap ${
-                  viewMode === 'ROADMAP'
-                    ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-400 font-semibold border border-slate-200 dark:border-slate-700'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                }`}
+                <option value="ALL">Tất cả lớp</option>
+                {classList.map((c) => (
+                  <option key={c} value={c}>
+                    Lớp {c}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <select
+              id="select-semester-filter"
+              aria-label="Lọc theo học kỳ"
+              value={selectedSemester}
+              onChange={(e) => setSelectedSemester(e.target.value)}
+              className="w-full h-8 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 px-2.5 rounded text-xs font-medium text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600 cursor-pointer truncate"
+            >
+              <option value="ALL">Tất cả học kỳ</option>
+              {semesters.map((sem) => (
+                <option key={sem} value={sem}>
+                  {sem}
+                </option>
+              ))}
+            </select>
+
+            <select
+              id="select-year-filter"
+              aria-label="Lọc theo năm học"
+              value={selectedAcademicYear}
+              onChange={(e) => setSelectedAcademicYear(e.target.value)}
+              className="w-full h-8 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 px-2.5 rounded text-xs font-medium text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600 cursor-pointer truncate"
+            >
+              <option value="ALL">Tất cả năm học</option>
+              {academicYears.map((yr) => (
+                <option key={yr} value={yr}>
+                  {yr}
+                </option>
+              ))}
+            </select>
+
+            <select
+              id="select-loaimon-filter"
+              aria-label="Lọc theo loại môn"
+              value={selectedLoaiMon}
+              onChange={(e) => setSelectedLoaiMon(e.target.value)}
+              className="w-full h-8 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 px-2.5 rounded text-xs font-medium text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600 cursor-pointer truncate"
+            >
+              <option value="ALL">Tất cả loại môn</option>
+              {loaiMonList.map((lm) => (
+                <option key={lm} value={lm}>
+                  {lm}
+                </option>
+              ))}
+            </select>
+
+            {facultyList.length > 0 && (
+              <select
+                id="select-faculty-filter"
+                aria-label="Lọc theo khoa phụ trách"
+                value={selectedFaculty}
+                onChange={(e) => setSelectedFaculty(e.target.value)}
+                className="w-full h-8 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 px-2.5 rounded text-xs font-medium text-slate-800 dark:text-slate-100 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600 cursor-pointer truncate"
               >
-                <Layers className="w-3.5 h-3.5" />
-                <span>Theo học kỳ</span>
-              </button>
-            </div>
-          }
-        />
+                <option value="ALL">Tất cả khoa</option>
+                {facultyList.map((f) => (
+                  <option key={f} value={f}>
+                    {f}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={handleClearFilters}
+              className="inline-flex items-center justify-center gap-1.5 h-8 px-2.5 text-xs font-medium text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-rose-200 dark:border-rose-900 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="Xóa tất cả bộ lọc đang áp dụng"
+            >
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Xóa lọc</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Main Content View */}
